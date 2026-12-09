@@ -1,0 +1,8 @@
+/target/
+/var/
+**/__pycache__/
+*.pyc
+.venv/
+.env
+*.gguf
+*.safetensors
