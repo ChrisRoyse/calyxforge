@@ -1,0 +1,228 @@
+"""Host wrapper for the pre-patch trace and the differential replay.
+
+  --stage trace    one container per package: the UNPATCHED suite under
+                   trace_plugin. Writes <out>/<package>.summary.json and
+                   <out>/<package>.captures.json. Refuses a package whose
+                   traced run does not pass the same tests as its base runs.
+  --stage replay   one container per function: captured argument sets through
+                   the untouched and each patched function. Appends raw codes
+                   to <out>/replay.jsonl (resumable).
+  --stage entry    one container per function: for tests that execute a patch's
+                   statement, the calls those tests made into the package,
+                   replayed on the untouched and the patched tree. Appends raw
+                   codes to <out>/entry_replay.jsonl (resumable).
+
+What this may see (ruling D19): the unpatched codebase, the unpatched suite's
+execution (which tests run which lines, argument values at function entry),
+and the candidate patch. It never parses a test file, never evaluates an
+assertion, and never runs a test on patched code.
+"""
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOCK = threading.Lock()
+
+
+def sandbox(image, argv, stdin, timeout):
+    cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,exec,size=1536m", "--cpus", "1", "--memory", "3g", "--pids-limit", "256",
+           "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", image, *argv]
+    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
+
+
+def last_json(text):
+    lines = [l for l in text.strip().splitlines() if l.startswith("{")]
+    return json.loads(lines[-1]) if lines else None
+
+
+def load_cohort(args):
+    atoms = [json.loads(l) for l in open(os.path.join(args.data, "code_atoms.jsonl"))]
+    keep = {a["id"] for a in atoms}
+    mutants = {}
+    for l in open(os.path.join(args.raw, "mutants.jsonl")):
+        m = json.loads(l)
+        if m["id"] in keep:
+            mutants[m["id"]] = m
+    missing = keep - set(mutants)
+    if missing:
+        sys.exit(f"{len(missing)} cohort atoms have no record in the raw mutant list")
+    return atoms, mutants
+
+
+def base_facts(raw):
+    by = collections.defaultdict(list)
+    for l in open(os.path.join(raw, "base_runs.jsonl")):
+        r = json.loads(l)
+        by[r["package"]].append(r["result"])
+    return {p: {"deselect": sorted({f[0] for f in rs[0].get("failures", [])}), "passed": rs[0].get("counts", {}).get("passed")} for p, rs in by.items()}
+
+
+def stage_trace(args):
+    atoms, mutants = load_cohort(args)
+    base = base_facts(args.raw)
+    per_pkg = collections.defaultdict(dict)
+    for m in mutants.values():
+        f = per_pkg[m["package"]].setdefault(m["group"], {"group": m["group"], "module": m["module"], "qualname": m["qualname"], "start": m["patch"]["start"], "end": m["patch"]["end"], "sites": []})
+        f["sites"].append({"id": m["id"], "site": m["site"]})
+    os.makedirs(args.out, exist_ok=True)
+    def one(pkg):
+        dest = os.path.join(args.out, f"{pkg}.summary.json")
+        if os.path.exists(dest):
+            return pkg, "kept"
+        req = {"package": pkg, "deselect": base[pkg]["deselect"], "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
+        try:
+            p = sandbox(args.image, ["python", "/tools/trace_runner.py"], json.dumps(req), timeout=3600)
+        except subprocess.TimeoutExpired:
+            return pkg, "container timeout"
+        r = last_json(p.stdout)
+        if r is None or "functions" not in r:
+            return pkg, "no record: " + ((r or {}).get("error", "") + " " + (r or {}).get("tail", "") + p.stderr[-300:])[:600]
+        # The traced suite must be the suite the oracle ran: same tests passing, none newly failing.
+        if r["exit"] != 0 or r["counts"]["passed"] != base[pkg]["passed"]:
+            return pkg, f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs base {base[pkg]['passed']}; failures {r['failures'][:3]}"
+        json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
+        json.dump(r.pop("entries"), open(os.path.join(args.out, f"{pkg}.entries.json"), "w"))
+        json.dump(r, open(dest + ".tmp", "w"))
+        os.replace(dest + ".tmp", dest)
+        return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
+                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"]}
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        for pkg, status in pool.map(one, sorted(per_pkg)):
+            print(json.dumps({"package": pkg, "trace": status}), flush=True)
+
+
+def stage_replay(args):
+    atoms, mutants = load_cohort(args)
+    path = os.path.join(args.out, "replay.jsonl")
+    done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
+    groups = collections.OrderedDict()
+    for a in atoms:
+        m = mutants[a["id"]]
+        groups.setdefault(m["group"], []).append(m)
+    caps = {}
+    for pkg in sorted({m["package"] for m in mutants.values()}):
+        f = os.path.join(args.out, f"{pkg}.captures.json")
+        if not os.path.exists(f):
+            sys.exit(f"no trace for package {pkg}; run --stage trace first")
+        caps.update(json.load(open(f)))
+    def one(item):
+        group, ms = item
+        todo = [m for m in ms if m["id"] not in done]
+        if not todo:
+            return 0
+        got_caps = caps.get(group, [])
+        rows = {}
+        base = None
+        if got_caps:
+            req = {"package": ms[0]["package"], "captures": [[ms[0]["module"], ms[0]["qualname"], b] for _, b in got_caps], "patches": [{"id": m["id"], "patch": m["patch"]} for m in todo]}
+            try:
+                p = sandbox(args.image, ["python", "/tools/senses_replay.py"], json.dumps(req), timeout=1800)
+                for l in p.stdout.splitlines():
+                    if l.startswith("{"):
+                        r = json.loads(l)
+                        if r.get("base"):
+                            base = r
+                        else:
+                            rows[r["id"]] = r
+            except subprocess.TimeoutExpired:
+                pass
+        with LOCK, open(path, "a") as f:
+            for m in todo:
+                r = rows.get(m["id"])
+                f.write(json.dumps({"id": m["id"], "group": group, "captures": len(got_caps), "tests": [t for t, _ in got_caps], "base": (base or {}).get("calls"),
+                                    "codes": r["codes"] if r else None, "crash": r["crash"] if r else None, "no_record": r is None and bool(got_caps)}, sort_keys=True) + "\n")
+        return len(todo)
+    n = 0
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        for k in pool.map(one, groups.items()):
+            n += k
+    print(json.dumps({"replay_rows_written": n, "already_present": len(done)}), flush=True)
+
+
+ENTRY_TESTS_PER_SITE = 6
+ENTRY_TESTS_PER_FUNCTION = 40
+
+
+def stage_entry(args):
+    """For each patch: replay what tests that reach its statement handed the package, on the untouched and the patched tree."""
+    atoms, mutants = load_cohort(args)
+    path = os.path.join(args.out, "entry_replay.jsonl")
+    done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
+    groups = collections.OrderedDict()
+    for a in atoms:
+        m = mutants[a["id"]]
+        groups.setdefault(m["group"], []).append(m)
+    site_tests, entries, names = {}, {}, {}
+    for pkg in sorted({m["package"] for m in mutants.values()}):
+        s = json.load(open(os.path.join(args.out, f"{pkg}.summary.json")))
+        names[pkg] = s["tests"]
+        entries[pkg] = json.load(open(os.path.join(args.out, f"{pkg}.entries.json")))
+        for fn in s["functions"]:
+            for i, site in fn["sites"].items():
+                site_tests[i] = site.get("tests", []) if fn["found"] and site.get("found") else []
+    order = lambda group, pkg, t: hashlib.sha256((group + "|" + names[pkg][t]).encode()).hexdigest()
+    def one(item):
+        group, ms = item
+        todo = [m for m in ms if m["id"] not in done]
+        if not todo:
+            return 0
+        pkg = ms[0]["package"]
+        chosen = []
+        # Every patch of the function, not only those still to do, so a resumed run picks the same tests.
+        for m in ms:
+            with_entries = [t for t in site_tests.get(m["id"], []) if entries[pkg].get(str(t))]
+            for t in sorted(with_entries, key=lambda t: order(group, pkg, t))[:ENTRY_TESTS_PER_SITE]:
+                if t not in chosen and len(chosen) < ENTRY_TESTS_PER_FUNCTION:
+                    chosen.append(t)
+        caps, cap_test = [], []
+        for t in chosen:
+            for c in entries[pkg][str(t)]:
+                caps.append(c)
+                cap_test.append(t)
+        rows, base = {}, None
+        if caps:
+            try:
+                p = sandbox(args.image, ["python", "/tools/senses_replay.py"], json.dumps({"package": pkg, "captures": caps, "patches": [{"id": m["id"], "patch": m["patch"]} for m in todo]}), timeout=3000)
+                for l in p.stdout.splitlines():
+                    if l.startswith("{"):
+                        r = json.loads(l)
+                        if r.get("base"):
+                            base = r
+                        else:
+                            rows[r["id"]] = r
+            except subprocess.TimeoutExpired:
+                pass
+        with LOCK, open(path, "a") as f:
+            for m in todo:
+                r = rows.get(m["id"])
+                f.write(json.dumps({"id": m["id"], "group": group, "cap_test": cap_test, "base": (base or {}).get("calls"), "codes": r["codes"] if r else None, "crash": r["crash"] if r else None,
+                                    "no_record": r is None and bool(caps)}, sort_keys=True) + "\n")
+        return len(todo)
+    n = 0
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        for k in pool.map(one, groups.items()):
+            n += k
+    print(json.dumps({"entry_rows_written": n, "already_present": len(done)}), flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--raw", required=True)
+    ap.add_argument("--image", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--stage", required=True, choices=["trace", "replay", "entry"])
+    ap.add_argument("--workers", type=int, default=8)
+    args = ap.parse_args()
+    {"trace": stage_trace, "replay": stage_replay, "entry": stage_entry}[args.stage](args)
+
+
+if __name__ == "__main__":
+    main()

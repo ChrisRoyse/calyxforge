@@ -6,6 +6,8 @@ hashes and a two-run determinism probe).
                     and AST histograms, hashed identifiers, frozen embedders
   --family static   patch-site kind, site context, dataflow, API surface
   --family exec     differential execution and doctest probes, in the sandbox
+  --family trace    readings from the unpatched suite's trace and from replaying
+                    captured arguments through patched code (ruling D19)
 
 Nothing here reads an anchor or a test file.
 """
@@ -105,6 +107,47 @@ def family_exec(args, atoms):
         emit(args.out, fam, arr, digest(probe), "sandboxed-execution", "deterministic_transform", model)
 
 
+# ---- trace and replay -------------------------------------------------------
+TRACE_TOOLS = ("trace_plugin.py", "trace_runner.py", "replay_probe.py", "senses_replay.py", "make_trace.py", "trace_features.py")
+
+
+def trace_arrays(trace_dir, atoms):
+    import trace_features as tf
+    entries, replay, entry = tf.load(trace_dir)
+    for what, have in (("trace", entries), ("replay", replay), ("entry replay", entry)):
+        gone = [a["id"] for a in atoms if a["id"] not in have]
+        if gone:
+            sys.exit(f"{len(gone)} atoms have no {what} record in {trace_dir} (first: {gone[0]}); run code/make_trace.py to the end first")
+    got = [tf.blocks(entries[a["id"]], replay[a["id"]], entry[a["id"]]) for a in atoms]
+    return {k: np.array([g[k] for g in got], dtype=np.float32) for k in tf.NAMES}
+
+
+def family_trace(args, atoms):
+    import shutil
+    import tempfile
+    import trace_features as tf
+    full = trace_arrays(args.trace, atoms)
+    # Determinism probe: the whole pipeline again (suite trace, both replays) for the functions that cover the first rows.
+    key = lambda a: (a["package"], a["module"], a["qualname"])
+    first = {key(a) for a in atoms[:PROBE_ROWS]}
+    tmp = tempfile.mkdtemp(dir=args.out, prefix="probe_")
+    try:
+        with open(os.path.join(tmp, "code_atoms.jsonl"), "w") as f:
+            f.writelines(json.dumps(a) + "\n" for a in atoms if key(a) in first)
+        for stage in ("trace", "replay", "entry"):
+            subprocess.run([sys.executable, os.path.join(HERE, "make_trace.py"), "--data", tmp, "--raw", args.raw, "--image", args.image, "--out", os.path.join(tmp, "trace"), "--stage", stage,
+                            "--workers", str(args.workers)], check=True, stdout=subprocess.DEVNULL)
+        again = trace_arrays(os.path.join(tmp, "trace"), atoms[:PROBE_ROWS])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    h = hashlib.sha256()
+    for f in TRACE_TOOLS:
+        h.update(sha256_file(os.path.join(HERE, f)).encode())
+    model = "image:" + args.image_id + "+tools:" + h.hexdigest()
+    for name in tf.NAMES:
+        emit(args.out, name, full[name], digest(again[name]), "differential-replay" if name in tf.REPLAY else "pre-patch-trace", "deterministic_transform", model)
+
+
 # ---- syntax (baseline) ----------------------------------------------------
 TOK = [tokenize.NAME, tokenize.NUMBER, tokenize.STRING, tokenize.OP, tokenize.NEWLINE, tokenize.INDENT, tokenize.COMMENT, tokenize.NL]
 NODES = ["Assign", "AugAssign", "Return", "If", "For", "While", "Try", "With", "Raise", "Call", "Compare", "BinOp", "BoolOp", "UnaryOp", "Subscript", "Attribute", "Name", "Constant",
@@ -184,7 +227,8 @@ def main():
     ap.add_argument("--raw")
     ap.add_argument("--image", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--family", required=True, choices=["syntax", "static", "exec"])
+    ap.add_argument("--trace", help="directory make_trace.py wrote (for --family trace)")
+    ap.add_argument("--family", required=True, choices=["syntax", "static", "exec", "trace"])
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--probe")
     args = ap.parse_args()
@@ -196,7 +240,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "ids.txt"), "w") as f:
         f.write("\n".join(a["id"] for a in atoms) + "\n")
-    {"syntax": family_syntax, "static": family_static, "exec": family_exec}[args.family](args, atoms)
+    {"syntax": family_syntax, "static": family_static, "exec": family_exec, "trace": family_trace}[args.family](args, atoms)
 
 
 if __name__ == "__main__":
