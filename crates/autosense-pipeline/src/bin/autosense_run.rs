@@ -9,7 +9,7 @@ use autosense_pipeline::candidates::{Source, probe_digest};
 use autosense_pipeline::cohort::Cohort;
 use autosense_pipeline::gate::{PlantedTruth, Verdict};
 use autosense_pipeline::search::track_b;
-use autosense_pipeline::sleep::{Cand, Truths, certify, screen, sufficiency};
+use autosense_pipeline::sleep::{Cand, ScreenOrder, Truths, certify, screen_ordered, sufficiency};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -190,6 +190,9 @@ enum Cmd {
         planted_truth: PathBuf,
         #[arg(long)]
         report: PathBuf,
+        /// Which eligible candidate the Design-Select screen seats next.
+        #[arg(long, value_enum, default_value = "strongest-first")]
+        order: ScreenOrder,
     },
 }
 
@@ -271,7 +274,7 @@ fn readings(sources: &[Source], c: &Cohort, base: &Path) -> Result<Vec<Cand>> {
     sources.iter().map(|s| Ok(Cand { reading: s.reading(c, base)?, source: s.clone() })).collect()
 }
 
-fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &Path, report_path: &Path) -> Result<Value> {
+fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &Path, report_path: &Path, screen_order: ScreenOrder) -> Result<Value> {
     let store = Store::open_rw(&common.store)?;
     let ledger = Ledger::new(&store);
     let panel_base = panel_path.parent().unwrap_or(Path::new("."));
@@ -299,9 +302,9 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
     // Design-Select screen, as the Selector.
     let screen_rows = {
         let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
-        let rows = screen(&c, &readings(&seated_sources, &c, panel_base)?, &readings(&sources, &c, proposals)?)?;
+        let rows = screen_ordered(&c, &readings(&seated_sources, &c, panel_base)?, &readings(&sources, &c, proposals)?, screen_order)?;
         for r in &rows {
-            ledger.append(EntryKind::DesignScreen, &r.name, json!({ "result": r }))?;
+            ledger.append(EntryKind::DesignScreen, &r.name, json!({ "result": r, "screen_order": screen_order }))?;
         }
         rows
     };
@@ -350,6 +353,7 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
         "dataset": common.dataset,
         "sandbox_rejected": rejected,
         "design_screen": screen_rows,
+        "screen_order": screen_order,
         "certification": cert_rows,
         "admitted": cert_rows.iter().filter(|r| r.verdict == Verdict::Admitted).map(|r| &r.name).collect::<Vec<_>>(),
         "counts": counts,
@@ -803,7 +807,7 @@ fn main() -> ExitCode {
         }
         Cmd::GateProbe { common, arm, report } => gate_probe(&common, &arm, &report),
         Cmd::VerifyFsv { common, run } => verify_fsv(&common, &run),
-        Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
+        Cmd::AssaySleep { common, proposals, panel, planted_truth, report, order } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report, order),
     };
     match out {
         Ok(v) => {

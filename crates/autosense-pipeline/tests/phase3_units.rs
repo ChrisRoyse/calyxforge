@@ -225,3 +225,15 @@ fn binary_readout_matches_cases_with_known_answers() {
     assert!(v["hellman_raviv_error_ceiling"].as_f64().unwrap() >= 0.40);
     assert!(v["fano_error_floor"].as_f64().unwrap() > 0.2);
 }
+
+#[test]
+fn the_screen_seats_the_largest_or_the_smallest_sufficient_gain_and_never_one_below_delta() {
+    use autosense_pipeline::sleep::{ScreenOrder, pick};
+    // (candidate index, Design-Select lower bound). 0.049 is below delta and is never eligible.
+    let scored = [(3, 0.30), (5, 0.049), (7, 0.06), (9, 0.90), (11, 0.06)];
+    assert_eq!(pick(&scored, ScreenOrder::StrongestFirst), Some(9));
+    assert_eq!(pick(&scored, ScreenOrder::WeakestFirst), Some(7), "the smallest gain at or above delta; a tie goes to the earlier candidate");
+    assert_eq!(pick(&[(1, 0.049), (2, -0.3)], ScreenOrder::WeakestFirst), None);
+    assert_eq!(pick(&[(1, 0.049), (2, -0.3)], ScreenOrder::StrongestFirst), None);
+    assert_eq!(pick(&[(4, f64::NAN), (6, 0.05)], ScreenOrder::WeakestFirst), Some(6));
+}

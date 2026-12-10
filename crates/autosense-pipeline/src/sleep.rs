@@ -39,9 +39,43 @@ fn classes(y: &[usize]) -> usize {
     y.iter().max().map_or(2, |m| m + 1).max(2)
 }
 
-/// Greedy forward selection on Design-Select. Models are fitted on
-/// Design-Train. `seated` candidates are already in the panel and come first.
+/// Which eligible candidate the screen seats next. Eligibility is the same in
+/// both: a Design-Select lower bound of at least delta given those seated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenOrder {
+    /// The largest gain first.
+    StrongestFirst,
+    /// The smallest sufficient gain first. A strong panel hides the gate's
+    /// weak planted control, after which no small gain can be certified; so
+    /// small real gains are tested while the panel is still weak.
+    WeakestFirst,
+}
+
+/// The next candidate among `(index, score)` pairs, or none if no score reaches delta.
+/// Ties go to the earlier pair.
+pub fn pick(scored: &[(usize, f64)], order: ScreenOrder) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for &(i, score) in scored {
+        let better = |b: f64| match order {
+            ScreenOrder::StrongestFirst => score > b,
+            ScreenOrder::WeakestFirst => score < b,
+        };
+        if score >= DELTA_BITS && best.is_none_or(|b| better(b.1)) {
+            best = Some((i, score));
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// Greedy forward selection on Design-Select, strongest first.
 pub fn screen(c: &Cohort, seated: &[Cand], cands: &[Cand]) -> Result<Vec<ScreenRow>> {
+    screen_ordered(c, seated, cands, ScreenOrder::StrongestFirst)
+}
+
+/// Forward selection on Design-Select. Models are fitted on
+/// Design-Train. `seated` candidates are already in the panel and come first.
+pub fn screen_ordered(c: &Cohort, seated: &[Cand], cands: &[Cand], order: ScreenOrder) -> Result<Vec<ScreenRow>> {
     let (dt, ds) = (c.rows(Split::DesignTrain), c.rows(Split::DesignSelect));
     let prob = Outcome::new(classes(&c.y), &c.y, &c.group, dt.clone(), ds.clone(), StackOpts::default());
     let all: Vec<&Cand> = seated.iter().chain(cands).collect();
@@ -75,7 +109,7 @@ pub fn screen(c: &Cohort, seated: &[Cand], cands: &[Cand]) -> Result<Vec<ScreenR
                 Ok((i, None, out.lower, id.lower))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut best: Option<(usize, f64)> = None;
+        let mut eligible: Vec<(usize, f64)> = Vec::new();
         for (i, red, out, id) in scored {
             let row = &mut rows[i - seated.len()];
             if let Some(r) = red {
@@ -86,12 +120,9 @@ pub fn screen(c: &Cohort, seated: &[Cand], cands: &[Cand]) -> Result<Vec<ScreenR
             }
             row.outcome_lower = Some(out);
             row.identity_lower = Some(id);
-            let score = out.max(id);
-            if score >= DELTA_BITS && best.is_none_or(|b| score > b.1) {
-                best = Some((i, score));
-            }
+            eligible.push((i, out.max(id)));
         }
-        let Some((i, _)) = best else { break };
+        let Some(i) = pick(&eligible, order) else { break };
         rows[i - seated.len()].status = "SELECTED".into();
         rows[i - seated.len()].order = Some(selected.len() - seated.len());
         selected.push(i);

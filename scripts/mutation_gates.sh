@@ -50,3 +50,6 @@ run $A 's/return (false, Verdict::ControlFailed, why);/return (false, Verdict::U
 run $C 's/if ids_sha256.as_ref().is_some_and(|h| hex::encode(Sha256::digest(ids.as_bytes())) != \*h) {/if false {/' -p autosense-pipeline --test sandbox
 run $I 's/    (w, last <= CONVERGED_DECREMENT)/    (w, true)/' -p autosense-assay --test identity_fit
 run $I 's/        last = f64::INFINITY;/        last = 0.0;/' -p autosense-assay --test identity_fit
+S=crates/autosense-pipeline/src/sleep.rs
+run $S 's/            ScreenOrder::WeakestFirst => score < b,/            ScreenOrder::WeakestFirst => score > b,/' -p autosense-pipeline --test phase3_units
+run $S 's/        if score >= DELTA_BITS \&\& best.is_none_or(|b| better(b.1)) {/        if best.is_none_or(|b| better(b.1)) {/' -p autosense-pipeline --test phase3_units

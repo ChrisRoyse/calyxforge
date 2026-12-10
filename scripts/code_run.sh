@@ -57,7 +57,7 @@ baseline)
   $BIN/autosense-run mine-collisions "${C[@]}" --panel "$RUN/syntax" --out "$RUN/collisions.json" | cut -c1-400; echo
   ;;
 sleep)
-  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "${PANEL:-$RUN/panel/arm3a.json}" --planted-truth "$RUN/planted_truth.json" --report "${REPORT:-$RUN/sleep_arm3a_$2.json}"; echo
+  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "${PANEL:-$RUN/panel/arm3a.json}" --planted-truth "$RUN/planted_truth.json" --report "${REPORT:-$RUN/sleep_arm3a_$2.json}" ${ORDER:+--order $ORDER}; echo
   ;;
 trace)
   source .venv/bin/activate
@@ -92,7 +92,7 @@ trackc)
     extra=(); [ ${#prior[@]} -gt 0 ] && extra=(--prior "${prior[@]}" --prior-proposals "${props[@]}")
     [ -d "$DATA/trace" ] && extra+=(--trace "$DATA/trace" --collisions "$RUN/collisions.json" --calls 8 --per-call 4 --context "${LLM_CTX:-16384}" --need-mib "${LLM_MIB:-7000}")
     python code/wake_code.py "${C[@]}" --image $IMAGE --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --generation "$g" --out "$RUN/llm/gen_$g" "${extra[@]}" | tee "$RUN/wake_arm3b_g$g.json" | cut -c1-700; echo
-    $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" | cut -c1-500; echo
+    $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" ${ORDER:+--order $ORDER} | cut -c1-500; echo
   done
   ;;
 kernel|gate|dryrun|arm1try|sealed)
