@@ -158,10 +158,13 @@ dependencies = [
  "autosense-shadowbox",
  "calyx-assay",
  "clap",
+ "hex",
  "rand",
  "rand_chacha",
+ "rayon",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

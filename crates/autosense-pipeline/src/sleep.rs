@@ -1,0 +1,237 @@
+//! The sleep phase: Design-Select screen, then ledgered Eval-Certify
+//! certification of the survivors, in the order the screen chose.
+
+use crate::anchors::{IdentitySide, Outcome, identity_gain, interval};
+use crate::candidates::Source;
+use crate::cohort::Cohort;
+use crate::gate::{AnchorReport, PlantedTruth, Seated, Verdict, assay_identity, assay_outcome};
+use crate::redundancy::{Redundancy, redundancy};
+use autosense::contract::{DELTA_BITS, M_MAX, alpha_adj};
+use autosense::error::{Code, Refusal, Result};
+use autosense::ledger::{EntryKind, Ledger};
+use autosense::split::Split;
+use autosense_assay::boot::Interval;
+use autosense_assay::identity;
+use autosense_assay::mat::Mat;
+use autosense_assay::stack::{Reading, StackOpts};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub struct Cand {
+    pub source: Source,
+    pub reading: Mat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenRow {
+    pub name: String,
+    pub sha256: String,
+    /// `SELECTED`, `PRUNED_IN_DESIGN` or `REDUNDANT`.
+    pub status: String,
+    pub order: Option<usize>,
+    pub outcome_lower: Option<f64>,
+    pub identity_lower: Option<f64>,
+    pub redundant_with: Option<Redundancy>,
+}
+
+fn classes(y: &[usize]) -> usize {
+    y.iter().max().map_or(2, |m| m + 1).max(2)
+}
+
+/// Greedy forward selection on Design-Select. Models are fitted on
+/// Design-Train. `seated` candidates are already in the panel and come first.
+pub fn screen(c: &Cohort, seated: &[Cand], cands: &[Cand]) -> Result<Vec<ScreenRow>> {
+    let (dt, ds) = (c.rows(Split::DesignTrain), c.rows(Split::DesignSelect));
+    let prob = Outcome::new(classes(&c.y), &c.y, &c.group, dt.clone(), ds.clone(), StackOpts::default());
+    let all: Vec<&Cand> = seated.iter().chain(cands).collect();
+    let readings: Vec<Vec<Reading>> = all.par_iter().map(|k| prob.read(&k.reading)).collect();
+    let mats: Vec<&Mat> = all.iter().map(|k| &k.reading).collect();
+    let (fit, eval) = (IdentitySide::leave_one_out(&dt, &c.group).problem(&mats), IdentitySide::leave_one_out(&ds, &c.group).problem(&mats));
+
+    let mut selected: Vec<usize> = (0..seated.len()).collect();
+    let mut rows: Vec<ScreenRow> = cands
+        .iter()
+        .map(|k| ScreenRow { name: k.source.name().into(), sha256: k.source.sha256(), status: "PRUNED_IN_DESIGN".into(), order: None, outcome_lower: None, identity_lower: None, redundant_with: None })
+        .collect();
+    let mut live: Vec<usize> = (seated.len()..all.len()).collect();
+    loop {
+        let base: Vec<&[Reading]> = selected.iter().map(|i| readings[*i].as_slice()).collect();
+        let scored: Vec<(usize, Option<Redundancy>, f64, f64)> = live
+            .par_iter()
+            .map(|&i| -> Result<_> {
+                for &s in &selected {
+                    let r = redundancy(&all[i].reading, &all[s].reading, all[s].source.name(), &ds, 17);
+                    if r.verdict == "REDUNDANT" {
+                        return Ok((i, Some(r), f64::NAN, f64::NAN));
+                    }
+                }
+                let mut joint = base.clone();
+                joint.push(&readings[i]);
+                let (out, _) = prob.gain(&base, &joint)?;
+                let mut with: Vec<usize> = selected.clone();
+                with.push(i);
+                let id = identity_gain(&fit, &eval, &selected, &with)?;
+                Ok((i, None, out.lower, id.lower))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut best: Option<(usize, f64)> = None;
+        for (i, red, out, id) in scored {
+            let row = &mut rows[i - seated.len()];
+            if let Some(r) = red {
+                row.status = "REDUNDANT".into();
+                row.redundant_with = Some(r);
+                live.retain(|l| *l != i);
+                continue;
+            }
+            row.outcome_lower = Some(out);
+            row.identity_lower = Some(id);
+            let score = out.max(id);
+            if score >= DELTA_BITS && best.is_none_or(|b| score > b.1) {
+                best = Some((i, score));
+            }
+        }
+        let Some((i, _)) = best else { break };
+        rows[i - seated.len()].status = "SELECTED".into();
+        rows[i - seated.len()].order = Some(selected.len() - seated.len());
+        selected.push(i);
+        live.retain(|l| *l != i);
+    }
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CertRow {
+    pub name: String,
+    pub sha256: String,
+    pub track: String,
+    pub signal_kind: String,
+    pub shot: u64,
+    pub outcome: AnchorReport,
+    pub identity: AnchorReport,
+    pub redundancy: Vec<Redundancy>,
+    /// `ADMITTED`, `NOT_ADMITTED` or `UNDERPOWERED`.
+    pub verdict: Verdict,
+    pub admitted_on: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sufficiency {
+    pub split: String,
+    pub panel: Vec<String>,
+    pub eval_entropy_bits: f64,
+    pub log_loss_bits: Interval,
+    /// `eval_entropy_bits - log_loss_bits.upper`, floored at zero.
+    pub certified_bits: f64,
+    pub identity_entropy_bits: f64,
+    pub identity_bits: Interval,
+    pub unconverged_fits: usize,
+}
+
+pub struct Truths {
+    pub outcome: PlantedTruth,
+    pub identity: PlantedTruth,
+    /// Number of alternatives the identity truth was computed for.
+    pub identity_alternatives: usize,
+}
+
+/// Certifies `order` (indices into `cands`) on Eval-Certify, one ledger shot
+/// each, conditional on `seated` and on every candidate admitted before it.
+/// Each result is appended to the ledger before the next test starts.
+pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], order: &[usize], truths: &Truths) -> Result<(Vec<CertRow>, Vec<usize>)> {
+    let (dt, ds, ec) = (c.rows(Split::DesignTrain), c.rows(Split::DesignSelect), c.rows(Split::EvalCertify));
+    let train: Vec<usize> = dt.iter().chain(&ds).copied().collect();
+    let prob = Outcome::new(classes(&c.y), &c.y, &c.group, train, ec.clone(), StackOpts::default());
+    let (fit, eval) = (IdentitySide::leave_one_out(&ds, &c.group), IdentitySide::leave_one_out(&ec, &c.group));
+    if eval.n_items != truths.identity_alternatives {
+        return Err(Refusal::new(
+            Code::ErrValidation,
+            format!("identity planted truth is for {} alternatives; Eval-Certify has {}", truths.identity_alternatives, eval.n_items),
+            "run scripts/planted_truth.py for the right number of alternatives",
+        ));
+    }
+    let mut panel: Vec<(&Cand, Vec<Reading>)> = seated.iter().map(|k| (k, prob.read(&k.reading))).collect();
+    let mut rows = Vec::new();
+    let mut admitted = Vec::new();
+    for &i in order {
+        let k = &cands[i];
+        let shot = ledger.reserve_eval_shot(k.source.name())?.payload["shot"].as_u64().unwrap_or(0);
+        let reds: Vec<Redundancy> = panel.iter().map(|(p, _)| redundancy(&k.reading, &p.reading, p.source.name(), &ds, 17)).collect();
+        let seated_out: Vec<Seated> = panel.iter().map(|(p, r)| Seated { name: p.source.name(), raw: &p.reading, readings: r }).collect();
+        let seated_id: Vec<(&str, &Mat)> = panel.iter().map(|(p, _)| (p.source.name(), &p.reading)).collect();
+        let out = assay_outcome(&prob, &c.y, &c.group, &seated_out, k.source.name(), &k.reading, truths.outcome, 1000 + shot)?;
+        let id = assay_identity(&fit, &eval, &seated_id, k.source.name(), &k.reading, truths.identity, 2000 + shot)?;
+        let admitted_on: Vec<String> = [&out, &id].iter().filter(|r| r.verdict == Verdict::Admitted).map(|r| r.anchor.clone()).collect();
+        let redundant = reds.iter().find(|r| r.verdict == "REDUNDANT");
+        let unresolved = reds.iter().any(|r| r.verdict == "UNRESOLVED");
+        let (verdict, reason) = if let Some(r) = redundant {
+            (Verdict::NotAdmitted, format!("REDUNDANT with {}{}", r.against, if r.monotone_twin { " (REDUNDANT_MONOTONE_TWIN)" } else { "" }))
+        } else if !admitted_on.is_empty() && !unresolved {
+            (Verdict::Admitted, format!("admitted on: {}", admitted_on.join("; ")))
+        } else if unresolved {
+            (Verdict::Underpowered, "redundancy interval spans rho_max".to_string())
+        } else if out.verdict == Verdict::NotAdmitted && id.verdict == Verdict::NotAdmitted {
+            (Verdict::NotAdmitted, format!("outcome: {}; identity: {}", out.reason, id.reason))
+        } else {
+            (Verdict::Underpowered, format!("outcome: {}; identity: {}", out.reason, id.reason))
+        };
+        let row = CertRow {
+            name: k.source.name().into(),
+            sha256: k.source.sha256(),
+            track: k.source.track().into(),
+            signal_kind: k.source.signal_kind().into(),
+            shot,
+            outcome: out,
+            identity: id,
+            redundancy: reds,
+            verdict,
+            admitted_on,
+            reason,
+        };
+        ledger.append(EntryKind::EvalCertifyResult, &row.name, json!({ "m_max": M_MAX, "alpha_adj": alpha_adj(), "result": row }))?;
+        if verdict == Verdict::Admitted {
+            panel.push((k, prob.read(&k.reading)));
+            admitted.push(i);
+        }
+        rows.push(row);
+    }
+    Ok((rows, admitted))
+}
+
+/// What the panel carries on the rows of `eval_split`, models fitted on
+/// `train_splits`; identity weights fitted on `fit_split`.
+pub fn sufficiency(c: &Cohort, panel: &[&Cand], train_splits: &[Split], fit_split: Split, eval_split: Split) -> Result<Sufficiency> {
+    let train: Vec<usize> = train_splits.iter().flat_map(|s| c.rows(*s)).collect();
+    let ev = c.rows(eval_split);
+    let prob = Outcome::new(classes(&c.y), &c.y, &c.group, train, ev.clone(), StackOpts::default());
+    let readings: Vec<Vec<Reading>> = panel.par_iter().map(|k| prob.read(&k.reading)).collect();
+    let joint: Vec<&[Reading]> = readings.iter().map(Vec::as_slice).collect();
+    let h = prob.eval_entropy();
+    let (loss, unconverged) = if joint.is_empty() {
+        // An empty panel predicts with the training prior.
+        let g = autosense_assay::stack::gain_rows(
+            &autosense_assay::stack::Task { classes: prob.classes, y_train: &prob.y_train, g_train: &prob.g_train, y_eval: &prob.y_eval },
+            &[],
+            &[],
+            &prob.opts,
+        );
+        (interval(&g.base_log2.iter().map(|v| -v).collect::<Vec<_>>(), &prob.g_eval)?, 0)
+    } else {
+        prob.log_loss(&joint)?
+    };
+    let mats: Vec<&Mat> = panel.iter().map(|k| &k.reading).collect();
+    let (fit, eval) = (IdentitySide::leave_one_out(&c.rows(fit_split), &c.group).problem(&mats), IdentitySide::leave_one_out(&ev, &c.group).problem(&mats));
+    let which: Vec<usize> = (0..mats.len()).collect();
+    let id = interval(&identity::panel_rows(&fit, &eval, &which), &eval.query_item)?;
+    Ok(Sufficiency {
+        split: eval_split.as_str().into(),
+        panel: panel.iter().map(|k| k.source.name().to_string()).collect(),
+        eval_entropy_bits: h,
+        certified_bits: (h - loss.upper).max(0.0),
+        log_loss_bits: loss,
+        identity_entropy_bits: (eval.n_items as f64).log2(),
+        identity_bits: id,
+        unconverged_fits: unconverged,
+    })
+}

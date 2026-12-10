@@ -3,3 +3,8 @@
 pub mod anchors;
 pub mod gate;
 pub mod redundancy;
+pub mod cohort;
+pub mod dsl;
+pub mod search;
+pub mod candidates;
+pub mod sleep;
