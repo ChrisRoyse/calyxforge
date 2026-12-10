@@ -7,7 +7,8 @@
 #   sleep A   assay the instruments in run/senses_A into panel arm3a
 #   trackc G  G generations of the local-model proposer into panel arm3b
 set -euo pipefail
-D=mejepa-code.v2; DATA=var/data/$D; RAW=$DATA/raw; STORE=var/store/$D; RUN=var/run/$D; IMAGE=autosense-code-oracle:v2
+# Environment: DS (dataset name), RAWDIR (raw oracle record), PKG_ARGS (e.g. "--only a b" or "--exclude a b").
+D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=autosense-code-oracle:v2
 BIN=target/release; C=(--store "$STORE" --data "$DATA" --dataset "$D")
 MODEL=var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf; MODEL_SHA=509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c
 SERVER=/home/croyse/astrolabe-dlm/qwen4/build/bin/llama-server
@@ -16,7 +17,7 @@ mkdir -p "$RUN"
 case "$1" in
 cohort)
   $BIN/autosense audit-oracle --store "$STORE" --dataset "$D" --runs "$RAW" --docker-repeats 3 --mutation-check --out "$RUN/oracle_audits.jsonl" | tee "$RUN/oracle_audit.json"; echo
-  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D"; echo
+  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D" ${PKG_ARGS:-}; echo
   $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "$D-seal-20261210" | cut -c1-900; echo
   ;;
 truth)

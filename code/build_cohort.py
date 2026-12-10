@@ -54,6 +54,8 @@ def main():
     ap.add_argument("--audits", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--dataset", default="mejepa-code.v2")
+    ap.add_argument("--only", nargs="*", default=None, help="keep these packages only")
+    ap.add_argument("--exclude", nargs="*", default=[], help="drop these packages (held out for a rehearsal cohort)")
     args = ap.parse_args()
     valid = {a["id"] for a in map(json.loads, open(args.audits)) if a["oracle_valid"]}
     image = json.load(open(os.path.join(args.raw, "image.json")))
@@ -65,7 +67,7 @@ def main():
     rows = []
     for line in open(os.path.join(args.raw, "mutants.jsonl")):
         m = json.loads(line)
-        if m["id"] in first:
+        if m["id"] in first and m["package"] not in args.exclude and (args.only is None or m["package"] in args.only):
             arch, bucket = diagnose(first[m["id"]])
             fails = sorted(f[0] for f in first[m["id"]]["failures"])
             rows.append({"m": m, "arch": arch, "bucket": bucket, "item": m["group"] + "|" + (fails[0] if fails else "PASS" if arch == "pass" else "NO_TEST_REACHED")})
@@ -105,7 +107,7 @@ def main():
         "dataset": args.dataset, "atoms": n, "groups": len(groups), "items": len({r["item"] for r in rows}), "packages": sorted({r["m"]["package"] for r in rows}),
         "image_id": image["image_id"], "classes": classes, "class_counts": {c: labels[c] for c in classes}, "y_diag_entropy_bits": round(h(labels), 4),
         "y_bin_positive_class": 0, "y_bin_pass_share": round(labels["pass"] / n, 4),
-        "y_bin_entropy_bits": round(h({"p": labels["pass"], "f": n - labels["pass"]}), 4), "raw_class_counts": dict(sorted(counts.items())), "min_share": MIN_SHARE,
+        "y_bin_entropy_bits": round(h({"p": labels["pass"], "f": n - labels["pass"]}), 4), "raw_class_counts": dict(sorted(counts.items())), "min_share": MIN_SHARE, "packages_only": args.only, "packages_excluded": args.exclude,
         "sha256": {f: sha(os.path.join(args.out, f)) for f in ("atoms.jsonl", "anchors.jsonl", "shadows.jsonl", "code_atoms.jsonl")},
     }
     json.dump(info, open(os.path.join(args.out, "manifest.json"), "w"), indent=1, sort_keys=True)
