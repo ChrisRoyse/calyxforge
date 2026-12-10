@@ -9,7 +9,7 @@
 #   2. the ShadowBox cohort is regenerated from its seed and compared, file by file, with the sealed one
 #   3. the local model file is hashed and compared with the pin, if the file is present
 #   4. for every bundle: autosense-run verify-fsv (hashes, seal, ledger chain, shots, panels, sealed Merkle root)
-#   5. for every bundle: scripts/verify_fsv.sh (the ten typed-refusal edge cases; the bundle must not change)
+#   5. for every bundle: scripts/verify_fsv.sh (the typed-refusal edge cases; the bundle must not change)
 #   6. the sealed tables are printed from the verified verdict files
 # It never opens a store for writing and never opens a sealed split.
 set -euo pipefail
