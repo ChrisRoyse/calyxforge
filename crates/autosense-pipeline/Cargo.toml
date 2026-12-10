@@ -10,6 +10,9 @@ publish.workspace = true
 autosense = { path = "../autosense" }
 autosense-assay = { path = "../autosense-assay" }
 autosense-shadowbox = { path = "../autosense-shadowbox" }
+calyx-assay = { git = "https://github.com/ChrisRoyse/Calyx", rev = "fe1d796a55c96bc161ea872daf9b1db56accd3be" }
+rand = "0.9"
+rand_chacha = "0.9"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

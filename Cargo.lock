@@ -156,7 +156,10 @@ dependencies = [
  "autosense",
  "autosense-assay",
  "autosense-shadowbox",
+ "calyx-assay",
  "clap",
+ "rand",
+ "rand_chacha",
  "serde",
  "serde_json",
 ]

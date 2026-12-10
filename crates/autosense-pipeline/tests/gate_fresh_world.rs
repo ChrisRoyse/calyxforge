@@ -1,0 +1,120 @@
+//! The gate on a FRESH ShadowBox world (seed 104, never the sealed cohort),
+//! with the true hidden constants as readings. Every candidate here has a
+//! known right answer; the gate must give it.
+
+use autosense::split::{Split, assign};
+use autosense_assay::mat::Mat;
+use autosense_assay::stack::StackOpts;
+use autosense_pipeline::anchors::{IdentitySide, Outcome};
+use autosense_pipeline::gate::{PlantedTruth, Seated, Verdict, assay_identity, assay_outcome};
+use autosense_pipeline::redundancy::redundancy;
+use autosense_shadowbox::{MODULI, generate};
+use std::collections::BTreeMap;
+
+// scripts/planted_truth.py 6 200000 and scripts/planted_truth.py 249 20000
+const OUTCOME_TRUTH: PlantedTruth = PlantedTruth { weak_bits: 0.1483, strong_bits: 1.6234 };
+const IDENTITY_TRUTH: PlantedTruth = PlantedTruth { weak_bits: 0.1825, strong_bits: 2.7917 };
+
+struct World {
+    y: Vec<usize>,
+    group: Vec<usize>,
+    rows: BTreeMap<&'static str, Vec<usize>>,
+    consts: Vec<Mat>,
+    parity: Mat,
+    phase: Mat,
+}
+
+fn world(seed: u64) -> World {
+    let (_, truths) = generate(seed, "fw", 1200);
+    let mut gid: BTreeMap<String, usize> = BTreeMap::new();
+    let mut group = Vec::new();
+    let mut rows: BTreeMap<&'static str, Vec<usize>> = BTreeMap::new();
+    for (i, t) in truths.iter().enumerate() {
+        let next = gid.len();
+        group.push(*gid.entry(t.group.clone()).or_insert(next));
+        rows.entry(assign(&format!("fresh-{seed}"), &t.group).as_str()).or_default().push(i);
+    }
+    let hot = |f: &dyn Fn(&[u64; 5]) -> u64, levels: usize| Mat::one_hot(&truths.iter().map(|t| f(&t.k) as usize).collect::<Vec<_>>(), levels);
+    World {
+        y: truths.iter().map(|t| t.y as usize).collect(),
+        group,
+        rows,
+        consts: (0..5).map(|j| hot(&|k| k[j], MODULI[j] as usize)).collect(),
+        parity: hot(&|k| (k[0] + k[2]) % 2, 2),
+        phase: hot(&|k| (k[1] + k[3]) % 3, 3),
+    }
+}
+
+#[test]
+fn outcome_gate_gives_the_known_answers() {
+    let w = world(104);
+    let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| w.rows[s.as_str()].clone()).collect();
+    let prob = Outcome::new(6, &w.y, &w.group, train, w.rows[Split::EvalCertify.as_str()].clone(), StackOpts::default());
+    let run = |seated: &[Seated], name: &str, cand: &Mat| {
+        let r = assay_outcome(&prob, &w.y, &w.group, seated, name, cand, OUTCOME_TRUTH, 1).unwrap();
+        println!("{}", serde_json::to_string(&r).unwrap());
+        r
+    };
+    let k1 = run(&[], "k1 alone", &w.consts[0]);
+    assert_eq!(k1.verdict, Verdict::NotAdmitted, "{}", k1.reason);
+    let parity = run(&[], "parity", &w.parity);
+    assert_eq!(parity.verdict, Verdict::Admitted, "{}", parity.reason);
+    assert!(parity.controls.iter().all(|c| c.pass));
+
+    let r_par = prob.read(&w.parity);
+    let seat_par = Seated { name: "parity", raw: &w.parity, readings: &r_par };
+    let phase = run(&[Seated { ..seat_par }], "phase", &w.phase);
+    assert_eq!(phase.verdict, Verdict::Admitted, "{}", phase.reason);
+
+    // Edge case 6: a 45-degree rotation of two seated senses adds nothing.
+    let r_ph = prob.read(&w.phase);
+    let seat_ph = Seated { name: "phase", raw: &w.phase, readings: &r_ph };
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let rot = Mat::from_rows(&(0..w.parity.rows).map(|i| vec![r * (w.parity.row(i)[0] + w.phase.row(i)[0]), r * (w.parity.row(i)[1] - w.phase.row(i)[1])]).collect::<Vec<_>>());
+    let rotated = run(&[Seated { ..seat_par }, Seated { ..seat_ph }], "rotation of parity and phase", &rot);
+    assert_ne!(rotated.verdict, Verdict::Admitted);
+    assert!(rotated.gain.lower < 0.05);
+    // With the outcome fully explained the planted controls cannot be seen,
+    // so the gate must say it has not measured, not that the candidate failed.
+    assert_eq!(rotated.verdict, Verdict::Underpowered, "{}", rotated.reason);
+    assert!(!rotated.gate_usable);
+}
+
+#[test]
+fn identity_gate_seats_five_constants_and_rejects_the_rest() {
+    let w = world(104);
+    let fit = IdentitySide::new(&w.rows[Split::DesignSelect.as_str()], &w.group);
+    let eval = IdentitySide::new(&w.rows[Split::EvalCertify.as_str()], &w.group);
+    let names = ["k1", "k2", "k3", "k4", "k5"];
+    let mut seated: Vec<(&str, &Mat)> = Vec::new();
+    for j in [4usize, 1, 3, 0, 2] {
+        let r = assay_identity(&fit, &eval, &seated, names[j], &w.consts[j], IDENTITY_TRUTH, 2).unwrap();
+        println!("{}", serde_json::to_string(&r).unwrap());
+        assert_eq!(r.verdict, Verdict::Admitted, "{}: {}", names[j], r.reason);
+        seated.push((names[j], &w.consts[j]));
+    }
+    let copy = assay_identity(&fit, &eval, &seated, "copy of k1", &w.consts[0], IDENTITY_TRUTH, 3).unwrap();
+    println!("{}", serde_json::to_string(&copy).unwrap());
+    assert_eq!(copy.verdict, Verdict::NotAdmitted, "{}", copy.reason);
+    let nuisance = Mat::one_hot(&(0..w.y.len()).map(|i| (i * 7919 + i / 13) % 6).collect::<Vec<_>>(), 6);
+    let junk = assay_identity(&fit, &eval, &seated[..1], "per-atom nuisance", &nuisance, IDENTITY_TRUTH, 4).unwrap();
+    println!("{}", serde_json::to_string(&junk).unwrap());
+    assert_eq!(junk.verdict, Verdict::NotAdmitted, "{}", junk.reason);
+}
+
+#[test]
+fn redundancy_catches_a_monotone_twin_and_passes_independent_constants() {
+    let w = world(104);
+    let rows = &w.rows[Split::DesignSelect.as_str()];
+    let scalar = Mat::from_rows(&(0..w.y.len()).map(|i| vec![((i * 31) % 97) as f64 + 1.0]).collect::<Vec<_>>());
+    let twin = Mat { rows: scalar.rows, cols: 1, data: scalar.data.iter().map(|v| v.ln()).collect() };
+    let t = redundancy(&twin, &scalar, "scalar", rows, 5);
+    println!("{}", serde_json::to_string(&t).unwrap());
+    assert!(t.monotone_twin && t.verdict == "REDUNDANT");
+    let d = redundancy(&w.consts[4], &w.consts[1], "k2", rows, 5);
+    println!("{}", serde_json::to_string(&d).unwrap());
+    assert_eq!(d.verdict, "DISTINCT");
+    let c = redundancy(&w.consts[4], &w.consts[4], "k5", rows, 5);
+    println!("{}", serde_json::to_string(&c).unwrap());
+    assert_eq!(c.verdict, "REDUNDANT");
+}

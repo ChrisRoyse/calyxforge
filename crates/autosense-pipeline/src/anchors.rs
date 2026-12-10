@@ -66,6 +66,16 @@ impl Outcome {
         Ok((interval(&g.gains, &self.g_eval)?, g.unconverged))
     }
 
+    /// Interval on the held-out log-loss in bits of the panel `joint`. Its
+    /// upper bound is the certified deficit: sufficiency is stated as the
+    /// evaluation entropy minus this, not as a gain over the training prior,
+    /// which over-reads when the two priors differ.
+    pub fn log_loss(&self, joint: &[&[Reading]]) -> Result<(Interval, usize)> {
+        let g = stack::gain_rows(&self.task(), &[], joint, &self.opts);
+        let loss: Vec<f64> = g.joint_log2.iter().map(|v| -v).collect();
+        Ok((interval(&loss, &self.g_eval)?, g.unconverged))
+    }
+
     /// Empirical entropy of the evaluation labels, in bits.
     pub fn eval_entropy(&self) -> f64 {
         let mut c = vec![0.0; self.classes];
