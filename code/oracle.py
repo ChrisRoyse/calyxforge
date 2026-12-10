@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--max-base-seconds", type=float, default=40.0)
     ap.add_argument("--only", nargs="*", help="restrict to these packages (for a dry run)")
     ap.add_argument("--limit-groups", type=int, default=0)
+    ap.add_argument("--exclude-groups-from", help="a mutants.jsonl whose functions another run already covers; they are dropped here")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     digest = subprocess.check_output(["docker", "image", "inspect", args.image, "--format", "{{.Id}}"], text=True).strip()
@@ -112,6 +113,9 @@ def main():
         open(mut_path + ".tmp", "w").write(p.stdout)
         os.replace(mut_path + ".tmp", mut_path)
     mutants = load(mut_path)
+    if args.exclude_groups_from:
+        covered = {m["group"] for m in load(args.exclude_groups_from)}
+        mutants = [m for m in mutants if m["group"] not in covered]
     if args.limit_groups:
         keep = set(sorted({m["group"] for m in mutants})[:: max(1, len({m["group"] for m in mutants}) // args.limit_groups)][:args.limit_groups])
         keep |= {m["group"] for m in mutants if m["package"] in fixtures}
