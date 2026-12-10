@@ -83,6 +83,20 @@ enum Cmd {
         #[arg(long)]
         report: PathBuf,
     },
+    /// Module 1: mine panel collisions on Design-Train (or refuse another split).
+    MineCollisions {
+        #[command(flatten)]
+        common: Common,
+        /// Directory of the frozen panel's instruments.
+        #[arg(long)]
+        panel: PathBuf,
+        #[arg(long, default_value = "design-train")]
+        split: String,
+        #[arg(long, default_value_t = 50)]
+        keep: usize,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
         #[command(flatten)]
@@ -259,6 +273,22 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
         "certified_bits_before": before.certified_bits, "certified_bits_after": after.certified_bits, "eval_entropy_bits": after.eval_entropy_bits }))
 }
 
+fn mine_collisions(common: &Common, panel: &Path, split: &str, keep: usize, out: &Path) -> Result<Value> {
+    let store = Store::open_rw(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::parse(split)?])?;
+    let cands = readings(&load_sources(panel)?, &c, panel)?;
+    let report = autosense_pipeline::collisions::mine(&c, &cands, keep)?;
+    let mut batch = store.batch();
+    for (i, col) in report.collisions.iter().enumerate() {
+        batch.put(Cf::Collisions, format!("{}\x1f{i:06}", common.dataset).as_bytes(), &serde_json::to_vec(col).map_err(io)?)?;
+    }
+    batch.commit()?;
+    std::fs::write(out, serde_json::to_vec_pretty(&report).map_err(io)?).map_err(io)?;
+    Ledger::new(&store).append(EntryKind::Note, "mine-collisions", json!({ "split": split, "rows": report.rows, "collisions_kept": report.collisions.len(), "mean_surprise_bits": report.mean_surprise_bits }))?;
+    Ok(json!({ "status": "mined", "rows": report.rows, "collisions_found": report.collisions_found, "kept": report.collisions.len(),
+        "mean_surprise_bits": report.mean_surprise_bits, "label_entropy_bits": report.label_entropy_bits, "high_loss_by_label": report.high_loss_by_label, "out": out }))
+}
+
 fn baseline_verdict(common: &Common, proposals: &Path, report_path: &Path) -> Result<Value> {
     let store = Store::open_rw(&common.store)?;
     let ledger = Ledger::new(&store);
@@ -334,6 +364,7 @@ fn main() -> ExitCode {
         Cmd::Probe { common, proposal } => probe(&common, &proposal),
         Cmd::BaselineVerdict { common, proposals, report } => baseline_verdict(&common, &proposals, &report),
         Cmd::MeasureKernel { common, panel, recall_gate, knn, top_k, report } => measure_kernel(&common, &panel, recall_gate, knn, top_k, &report),
+        Cmd::MineCollisions { common, panel, split, keep, out } => mine_collisions(&common, &panel, &split, keep, &out),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {

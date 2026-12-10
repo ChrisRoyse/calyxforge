@@ -8,3 +8,4 @@ pub mod dsl;
 pub mod search;
 pub mod candidates;
 pub mod sleep;
+pub mod collisions;
