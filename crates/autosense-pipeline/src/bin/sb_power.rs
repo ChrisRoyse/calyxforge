@@ -62,11 +62,11 @@ fn main() {
         ];
 
         let inst: Vec<&Mat> = consts.iter().collect();
-        let fit_side = IdentitySide::new(&rows[Split::DesignSelect.as_str()], &group);
-        let eval_side = IdentitySide::new(&eval, &group);
+        let fit_side = IdentitySide::leave_one_out(&rows[Split::DesignSelect.as_str()], &group);
+        let eval_side = IdentitySide::leave_one_out(&eval, &group);
         let (fit, ev) = (fit_side.problem(&inst), eval_side.problem(&inst));
         let mut identity = Vec::new();
-        for order in [[4usize, 1, 3, 0, 2], [0, 1, 2, 3, 4]] {
+        for order in [[1usize, 3, 0, 2, 4], [0, 1, 2, 3, 4]] {
             for step in 0..5 {
                 let iv = identity_gain(&fit, &ev, &order[..step], &order[..=step]).unwrap();
                 identity.push(json!({"order": order.map(|j| j + 1), "admit": format!("k{}", order[step] + 1), "mean": iv.mean, "lower": iv.lower, "upper": iv.upper}));

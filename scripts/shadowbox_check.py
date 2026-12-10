@@ -41,7 +41,7 @@ def main(root):
         a = [round(v) % 6 for v in s["table"]]
         deg, cyc, tri, gn = s["graph"]
         ga, gb = group_of(s["text"], GA), group_of(s["text"], GB)
-        k = [(a[0] + deg) % 2, (a[1] + cyc) % 3, (ga + a[2]) % 2, (gb + tri) % 3, (a[3] - a[4]) % 6]
+        k = [(a[0] + deg) % 2, (a[1] + cyc) % 3, (ga + a[2]) % 2, (gb + tri) % 3, (a[3] - a[4]) % 2]
         y = 3 * ((k[0] + k[2]) % 2) + ((k[1] + k[3]) % 3)
         t = truth[s["id"]]
         bad += (k != t["k"]) or (y != t["y"])

@@ -83,11 +83,11 @@ fn outcome_gate_gives_the_known_answers() {
 #[test]
 fn identity_gate_seats_five_constants_and_rejects_the_rest() {
     let w = world(104);
-    let fit = IdentitySide::new(&w.rows[Split::DesignSelect.as_str()], &w.group);
-    let eval = IdentitySide::new(&w.rows[Split::EvalCertify.as_str()], &w.group);
+    let fit = IdentitySide::leave_one_out(&w.rows[Split::DesignSelect.as_str()], &w.group);
+    let eval = IdentitySide::leave_one_out(&w.rows[Split::EvalCertify.as_str()], &w.group);
     let names = ["k1", "k2", "k3", "k4", "k5"];
     let mut seated: Vec<(&str, &Mat)> = Vec::new();
-    for j in [4usize, 1, 3, 0, 2] {
+    for j in [1usize, 3, 0, 2, 4] {
         let r = assay_identity(&fit, &eval, &seated, names[j], &w.consts[j], IDENTITY_TRUTH, 2).unwrap();
         println!("{}", serde_json::to_string(&r).unwrap());
         assert_eq!(r.verdict, Verdict::Admitted, "{}: {}", names[j], r.reason);

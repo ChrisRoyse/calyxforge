@@ -12,7 +12,7 @@ import sys
 from collections import Counter
 
 
-MODULI = (2, 3, 2, 3, 6)  # the generator's; (6, 6, 6, 6, 6) was the first draft
+MODULI = (2, 3, 2, 3, 2)  # the generator's; (6,6,6,6,6) and (2,3,2,3,6) were drafts
 
 
 def y_of(k):

@@ -18,7 +18,7 @@ fn every_atom_decodes_to_its_trajectory_constants() {
         let a: Vec<u64> = s.table.iter().map(|v| (v.round() as i64).rem_euclid(M as i64) as u64).collect();
         assert_eq!((a[0] + s.graph[0]) % MODULI[0], t.k[0]);
         assert_eq!((a[1] + s.graph[1]) % MODULI[1], t.k[1]);
-        assert_eq!((a[3] + M - a[4]) % M, t.k[4]);
+        assert_eq!((a[3] + M - a[4]) % MODULI[4], t.k[4]);
         assert_eq!(t.y, outcome(&t.k));
         assert!(t.y < 6);
         assert!(t.k.iter().zip(MODULI).all(|(k, m)| *k < m));
