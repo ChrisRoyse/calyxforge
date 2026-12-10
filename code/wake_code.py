@@ -58,6 +58,20 @@ def diff(a, limit=900):
     return d[:limit]
 
 
+def functions(text):
+    """Each top-level `def feature...(` in the model's answer, as its own candidate named `feature`.
+    The model often numbers them (feature1, feature2) or adds headings; both are tolerated, nothing else is repaired."""
+    lines = text.replace("```python", "").replace("```", "").split("
+")
+    starts = [i for i, l in enumerate(lines) if re.match(r"def feature\w*\(", l)]
+    out = []
+    for a, b in zip(starts, starts[1:] + [len(lines)]):
+        body = [lines[a]] + [l for l in lines[a + 1:b] if l.startswith((" ", "	")) or not l.strip()]
+        out.append(re.sub(r"^def feature\w*\(", "def feature(", "
+".join(body)).rstrip())
+    return out
+
+
 def sandbox(image, cand_path, stdin, timeout=600):
     cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=64m", "--cpus", "1", "--memory", "1g", "--pids-limit", "64",
            "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", "-v", f"{cand_path}:/cand.py:ro", image, "python", "/tools/llm_feature_runner.py", "/cand.py"]
@@ -148,7 +162,7 @@ def main():
             prompt = "\n".join(lines)
             prompts.append(prompt)
             text = chat(args.port, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}], seed=args.seed + 100 * args.generation + call)
-            raw += [c.strip() for c in re.split(r"^### FEATURE\s*$", text.replace("```python", "").replace("```", ""), flags=re.M) if "def feature" in c]
+            raw += functions(text)
     finally:
         server.terminate()
         try:
