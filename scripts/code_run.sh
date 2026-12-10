@@ -65,5 +65,25 @@ trackc)
     $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" | cut -c1-500; echo
   done
   ;;
+kernel|gate|dryrun|arm1try|sealed)
+  # These need the binary built with the kernel and ward features.
+  KB=target-kernel/release/autosense-run
+  ARMS="arm2=$RUN/syntax:unadmitted"
+  [ -f "$RUN/panel/arm3a.json" ] && ARMS="arm3a=$RUN/panel/arm3a.json,$ARMS"
+  [ -f "$RUN/panel_b/arm3b.json" ] && ARMS="$ARMS,arm3b=$RUN/panel_b/arm3b.json"
+  ARM1=". .venv/bin/activate; python code/arm1_code.py --store $STORE --data $DATA --dataset $D --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER"
+  case "$1" in
+  kernel) for p in panel/arm3a panel_b/arm3b; do [ -f "$RUN/$p.json" ] && { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
+  gate) for p in panel/arm3a panel_b/arm3b; do [ -f "$RUN/$p.json" ] && { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
+  dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
+  arm1try)
+    $BIN/autosense read-split --store "$STORE" --dataset "$D" --role proposer --split design-train | python3 -c 'import json,sys; [print(json.dumps({"id": i})) for i in json.load(sys.stdin)["ids"][:int(sys.argv[1])]]' "${2:-12}" > "$RUN/arm1_try_queries.jsonl"
+    bash -c "$ARM1 --queries $RUN/arm1_try_queries.jsonl --out $RUN/arm1_try.jsonl"; head -c 600 "$RUN/arm1_try.jsonl"; echo ;;
+  sealed)
+    [ "${CONFIRM:-}" = "open-the-seal-once" ] || { echo "set CONFIRM=open-the-seal-once; this is irreversible"; exit 2; }
+    mkdir -p "$RUN/sealed"
+    $KB open-sealed-test "${C[@]}" --arms "$ARMS" --arm1-cmd "$ARM1 --queries \$QUERIES --out \$OUT" ${CEIL:+--accept-error-ceiling $CEIL} --out "$RUN/sealed" --confirm-single-use | cut -c1-3000; echo ;;
+  esac
+  ;;
 *) sed -n '2,9p' "$0"; exit 2 ;;
 esac
