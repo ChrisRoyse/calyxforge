@@ -1,7 +1,19 @@
 """Image build step: fetch each package's sdist from PyPI, check its sha256
 against the index, unpack it under /corpus/<name>, and record what was fetched.
 The package itself is NOT installed: tests import the unpacked (later patched) tree."""
-import hashlib, io, json, os, sys, tarfile, urllib.request, zipfile
+import hashlib, io, json, os, sys, tarfile, time, urllib.request, zipfile
+
+
+def get(url, timeout):
+    """Name resolution inside a build container fails now and then; retry before giving up."""
+    for attempt in range(8):
+        try:
+            return urllib.request.urlopen(url, timeout=timeout).read()
+        except Exception:
+            if attempt == 7:
+                raise
+            time.sleep(2 + 3 * attempt)
+
 
 def main(listing, root):
     os.makedirs(root, exist_ok=True)
@@ -12,9 +24,9 @@ def main(listing, root):
             continue
         name, version, imp = line.split()
         try:
-            meta = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60))
+            meta = json.loads(get(f"https://pypi.org/pypi/{name}/{version}/json", 60))
             sd = next(u for u in meta["urls"] if u["packagetype"] == "sdist")
-            blob = urllib.request.urlopen(sd["url"], timeout=120).read()
+            blob = get(sd["url"], 120)
             digest = hashlib.sha256(blob).hexdigest()
             if digest != sd["digests"]["sha256"]:
                 raise RuntimeError("sha256 mismatch")
