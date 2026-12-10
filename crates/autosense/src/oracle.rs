@@ -5,6 +5,9 @@
 //! judged). This module judges it:
 //! * `ORACLE_BASE_INVALID`  the untouched suite of the package did not give
 //!   the same outcome on every repeat, or was not run that often;
+//! * `ORACLE_AMBIGUOUS_GROUP` the group names more than one function (a
+//!   property getter and its setter share a qualified name), so ids collide
+//!   and a run cannot be tied to one patch;
 //! * `ORACLE_WEAK_TEST`     the suite still passes with the function's body
 //!   replaced by a raise, so it does not exercise the function at all;
 //! * `ORACLE_FLAKY`         the patch's repeats disagree with each other;
@@ -92,8 +95,19 @@ pub fn audit(dir: &Path, repeats: usize, mutation_check: bool) -> Result<(Vec<Au
     }
     let mut audits = Vec::new();
     let mut by_reason: BTreeMap<String, usize> = BTreeMap::new();
-    for m in lines(&dir.join("mutants.jsonl"))? {
-        if m["kind"] != "mutant" {
+    // A group with two sentinels, or any id listed twice, names more than one function.
+    let list = lines(&dir.join("mutants.jsonl"))?;
+    let (mut sentinels, mut id_count): (BTreeMap<String, usize>, BTreeMap<String, usize>) = Default::default();
+    for m in &list {
+        *id_count.entry(m["id"].as_str().unwrap_or_default().to_owned()).or_default() += 1;
+        if m["kind"] == "sentinel" {
+            *sentinels.entry(m["group"].as_str().unwrap_or_default().to_owned()).or_default() += 1;
+        }
+    }
+    let ambiguous: BTreeSet<String> = list.iter().filter(|m| id_count[m["id"].as_str().unwrap_or_default()] > 1).map(|m| m["group"].as_str().unwrap_or_default().to_owned()).chain(sentinels.iter().filter(|(_, n)| **n > 1).map(|(g, _)| g.clone())).collect();
+    let mut audited: BTreeSet<String> = BTreeSet::new();
+    for m in list {
+        if m["kind"] != "mutant" || !audited.insert(m["id"].as_str().unwrap_or_default().to_owned()) {
             continue;
         }
         let (id, group) = (m["id"].as_str().unwrap_or_default().to_owned(), m["group"].as_str().unwrap_or_default().to_owned());
@@ -105,6 +119,8 @@ pub fn audit(dir: &Path, repeats: usize, mutation_check: bool) -> Result<(Vec<Au
         let caught = sentinel.get(&group).copied();
         let reason = if !base_valid {
             Some("ORACLE_BASE_INVALID")
+        } else if ambiguous.contains(&group) {
+            Some("ORACLE_AMBIGUOUS_GROUP")
         } else if mutation_check && caught != Some(true) {
             Some("ORACLE_WEAK_TEST")
         } else if mine.len() < repeats || mine.iter().any(|r| !r["harness_error"].is_null()) {
@@ -264,6 +280,23 @@ mod tests {
         write(dir.path(), "oracle_runs.jsonl", &rows);
         let (audits, _) = audit(dir.path(), 3, true).unwrap();
         assert_eq!(audits.iter().find(|a| a.id == "ok").unwrap().reason.as_deref(), Some("ORACLE_WEAK_TEST"));
+    }
+
+    #[test]
+    fn a_group_that_names_two_functions_is_invalid_and_each_id_is_audited_once() {
+        // A property getter and its setter share a qualified name, so they share a group and their ids collide.
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let mut list = lines(&dir.path().join("mutants.jsonl")).unwrap();
+        list.push(json!({"id": "s1", "group": "good::m.py::f", "kind": "sentinel"}));
+        list.push(json!({"id": "ok", "group": "good::m.py::f", "kind": "mutant"}));
+        write(dir.path(), "mutants.jsonl", &list);
+        let (audits, summary) = audit(dir.path(), 3, true).unwrap();
+        assert_eq!(audits.iter().filter(|a| a.id == "ok").count(), 1);
+        assert_eq!(audits.iter().find(|a| a.id == "ok").unwrap().reason.as_deref(), Some("ORACLE_AMBIGUOUS_GROUP"));
+        assert_eq!((summary.atoms, summary.valid), (5, 0));
+        // The other group of the same package is untouched.
+        assert_eq!(audits.iter().find(|a| a.id == "weak").unwrap().reason.as_deref(), Some("ORACLE_WEAK_TEST"));
     }
 
     #[test]

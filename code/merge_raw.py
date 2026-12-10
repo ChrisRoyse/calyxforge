@@ -3,6 +3,7 @@ the main run's. Nothing is judged here and neither input is modified.
 Refuses if the two runs used different images, if the extension's mutant list
 is not a superset of the main one, or if any (id, repeat) was run in both."""
 import argparse
+import collections
 import json
 import os
 import shutil
@@ -23,12 +24,13 @@ def main():
     if img[0]["image_id"] != img[1]["image_id"]:
         sys.exit("the two runs used different images")
     main_m, ext_m = rows(os.path.join(a.main, "mutants.jsonl")), rows(os.path.join(a.ext, "mutants.jsonl"))
-    ext_by = {m["id"]: m for m in ext_m}
-    if len(ext_by) != len(ext_m):
-        sys.exit("duplicate mutant ids in the extension list")
-    changed = [m["id"] for m in main_m if ext_by.get(m["id"]) != m]
-    if changed:
-        sys.exit(f"{len(changed)} mutants of the main run are absent from or differ in the extension list, e.g. {changed[0]}")
+    # Ids can repeat (a group that names two functions); the audit judges that. Here the main
+    # list must simply be contained, record for record, in the extension list.
+    ext_by = {m["id"] for m in ext_m}
+    count = lambda ms: collections.Counter(json.dumps(m, sort_keys=True) for m in ms)
+    missing = count(main_m) - count(ext_m)
+    if missing:
+        sys.exit(f"{sum(missing.values())} mutant records of the main run are absent from or differ in the extension list")
     main_r, ext_r = rows(os.path.join(a.main, "oracle_runs.jsonl")), rows(os.path.join(a.ext, "oracle_runs.jsonl"))
     key = lambda r: (r["id"], r["repeat"])
     both = {key(r) for r in main_r} & {key(r) for r in ext_r}
