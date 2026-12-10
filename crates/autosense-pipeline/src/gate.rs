@@ -78,6 +78,11 @@ pub struct AnchorReport {
     pub verdict: Verdict,
     pub reason: String,
     pub unconverged_fits: usize,
+    /// Outcome anchor only: bits the candidate gains over the prior on the
+    /// rows it was fitted on. A candidate that fits its own lineage groups and
+    /// does not transfer to held-out groups is a key fingerprint.
+    pub train_fit_bits: Option<f64>,
+    pub fingerprint_detected: bool,
 }
 
 /// Standalone information of the planted controls on this anchor, from an
@@ -222,8 +227,21 @@ pub fn assay_outcome(
     unconverged += u;
     controls.push(control("label_permutation", Expect::Zero, None, &iv));
 
-    let (gate_usable, verdict, reason) = conclude(&gain, &controls, unconverged);
+    let (gate_usable, mut verdict, mut reason) = conclude(&gain, &controls, unconverged);
+    // Direct-description / key-fingerprint check. Only standalone: given a
+    // seated panel, an honest candidate may fit alone and add nothing.
+    let train_fit_bits = prob.train_fit_bits(cand);
+    let fingerprint_detected = seated.is_empty() && train_fit_bits >= DELTA_BITS && gain.upper < DELTA_BITS;
+    if fingerprint_detected {
+        verdict = Verdict::NotAdmitted;
+        reason = format!(
+            "ERR_FINGERPRINT_KEY_DETECTED: fits its own lineage groups ({train_fit_bits:.3} bits in-sample) and does not transfer to held-out groups (upper bound {:.4})",
+            gain.upper
+        );
+    }
     Ok(AnchorReport {
+        train_fit_bits: Some(train_fit_bits),
+        fingerprint_detected,
         anchor: "outcome".into(),
         candidate: cand_name.into(),
         conditioned_on: seated.iter().map(|s| s.name.to_string()).collect(),
@@ -314,6 +332,8 @@ pub fn assay_identity(
     }
     let (gate_usable, verdict, reason) = conclude(&gain, &controls, 0);
     Ok(AnchorReport {
+        train_fit_bits: None,
+        fingerprint_detected: false,
         anchor: format!("identity among {} groups", eval.n_items),
         candidate: cand_name.into(),
         conditioned_on: seated.iter().map(|s| s.0.to_string()).collect(),

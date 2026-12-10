@@ -60,7 +60,16 @@ fn outcome_gate_gives_the_known_answers() {
     };
     let k1 = run(&[], "k1 alone", &w.consts[0]);
     assert_eq!(k1.verdict, Verdict::NotAdmitted, "{}", k1.reason);
+    // Edge case 7: a primary-key lookup. It returns the memorised label for
+    // atoms of the lineage groups it was built on and nothing for the rest.
+    let seen: std::collections::BTreeSet<usize> = prob.train_rows.iter().copied().collect();
+    let lookup = Mat::from_rows(&(0..w.y.len()).map(|i| (0..6).map(|c| if seen.contains(&i) && w.y[i] == c { 1.0 } else { 0.0 }).collect()).collect::<Vec<_>>());
+    let key = run(&[], "primary-key lookup", &lookup);
+    assert!(key.fingerprint_detected, "train fit {:?}, held-out upper {}", key.train_fit_bits, key.gain.upper);
+    assert_eq!(key.verdict, Verdict::NotAdmitted);
+    assert!(key.reason.starts_with("ERR_FINGERPRINT_KEY_DETECTED"), "{}", key.reason);
     let parity = run(&[], "parity", &w.parity);
+    assert!(!parity.fingerprint_detected);
     assert_eq!(parity.verdict, Verdict::Admitted, "{}", parity.reason);
     assert!(parity.controls.iter().all(|c| c.pass));
 

@@ -76,6 +76,20 @@ impl Outcome {
         Ok((interval(&loss, &self.g_eval)?, g.unconverged))
     }
 
+    /// Bits per row that a direct fit of `x` gains over the class prior ON THE
+    /// ROWS IT WAS FITTED ON. Not a measurement of information: it is the
+    /// in-sample figure the fingerprint check compares with the held-out gain.
+    pub fn train_fit_bits(&self, x: &Mat) -> f64 {
+        let xt = x.gather(&self.train_rows);
+        let m = autosense_assay::softmax::fit(&xt, &self.y_train, self.classes, 1e-4);
+        let lp = m.log_probs(&xt);
+        let mut prior = vec![0.5; self.classes];
+        self.y_train.iter().for_each(|c| prior[*c] += 1.0);
+        let total: f64 = prior.iter().sum();
+        let n = self.y_train.len() as f64;
+        self.y_train.iter().enumerate().map(|(i, c)| lp.row(i)[*c] / std::f64::consts::LN_2 - (prior[*c] / total).log2()).sum::<f64>() / n
+    }
+
     /// Empirical entropy of the evaluation labels, in bits.
     pub fn eval_entropy(&self) -> f64 {
         let mut c = vec![0.0; self.classes];
