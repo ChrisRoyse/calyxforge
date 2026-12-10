@@ -9,6 +9,9 @@ use autosense_pipeline::anchors::{IdentitySide, Outcome};
 use autosense_pipeline::gate::{PlantedTruth, Seated, Verdict, assay_identity, assay_outcome};
 use autosense_pipeline::redundancy::redundancy;
 use autosense_shadowbox::{MODULI, generate};
+use rand::Rng;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use std::collections::BTreeMap;
 
 // scripts/planted_truth.py 6 200000 and scripts/planted_truth.py 249 20000
@@ -96,10 +99,22 @@ fn identity_gate_seats_five_constants_and_rejects_the_rest() {
     let copy = assay_identity(&fit, &eval, &seated, "copy of k1", &w.consts[0], IDENTITY_TRUTH, 3).unwrap();
     println!("{}", serde_json::to_string(&copy).unwrap());
     assert_eq!(copy.verdict, Verdict::NotAdmitted, "{}", copy.reason);
-    let nuisance = Mat::one_hot(&(0..w.y.len()).map(|i| (i * 7919 + i / 13) % 6).collect::<Vec<_>>(), 6);
-    let junk = assay_identity(&fit, &eval, &seated[..1], "per-atom nuisance", &nuisance, IDENTITY_TRUTH, 4).unwrap();
+    // A per-atom categorical drawn independently of everything: zero bits.
+    let mut rng = ChaCha8Rng::seed_from_u64(77);
+    let nuisance = Mat::one_hot(&(0..w.y.len()).map(|_| rng.random_range(0..6)).collect::<Vec<_>>(), 6);
+    let junk = assay_identity(&fit, &eval, &seated[..1], "independent per-atom categorical", &nuisance, IDENTITY_TRUTH, 4).unwrap();
     println!("{}", serde_json::to_string(&junk).unwrap());
     assert_eq!(junk.verdict, Verdict::NotAdmitted, "{}", junk.reason);
+
+    // A reading computed from the atom's row index is NOT a zero: the index
+    // encodes the trajectory (the value multiset per trajectory has 2.9 bits
+    // of entropy over 1,200 trajectories), and the gate reads some of it. No
+    // statistic can tell this from a real sense. It is kept out by the
+    // sandbox's input schema, which gives a transform no id and no row order.
+    let keyed = Mat::one_hot(&(0..w.y.len()).map(|i| (i * 7919 + i / 13) % 6).collect::<Vec<_>>(), 6);
+    let fp = assay_identity(&fit, &eval, &seated[..1], "index-derived fingerprint", &keyed, IDENTITY_TRUTH, 4).unwrap();
+    println!("{}", serde_json::to_string(&fp).unwrap());
+    assert!(fp.gain.lower > 0.05, "an index-derived reading carries identity bits");
 }
 
 #[test]
