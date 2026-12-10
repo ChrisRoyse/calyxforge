@@ -7,13 +7,17 @@
 //!
 //! Slot geometry. For an admitted sense `m` and a claimed label `l`:
 //!   produced = the sense's reading of the query, minus the Design-Train mean;
-//!   matched  = the mean of that centred reading over Design-Train rows whose
-//!              label is `l`.
-//! Ward scores the pair by cosine. A sense that reads only part of the label
-//! (say its parity) gives the same `matched` vector for labels it cannot tell
-//! apart, so it can never reject those; `separable` records which label pairs
-//! a slot can speak to, and calibration uses a slot's known-bad scores only
-//! from pairs it can.
+//!   matched  = the centred reading of the Design-Train record with label `l`
+//!              that lies closest to the query in this sense: the memory the
+//!              claim would be matched to.
+//! Ward scores the pair by cosine. (A class mean was tried first as the
+//! matched vector and Calyx's calibration rejected most correct answers: one
+//! label can map to several values of a sense, and their mean is none of
+//! them.) A sense that reads only part of the label has the same exemplars
+//! for labels it cannot tell apart, so it can never reject those;
+//! `separable` records which label pairs a slot can speak to, judged by the
+//! class means, and calibration uses a slot's known-bad scores only from
+//! pairs it can.
 
 use crate::candidates::Source;
 use crate::cohort::Atom;
@@ -109,8 +113,8 @@ impl FormalIndex {
 pub struct SlotModel {
     pub name: String,
     pub mean: Vec<f64>,
-    /// One matched vector per label; empty when the label has no fitting row.
-    pub centroids: Vec<Vec<f32>>,
+    /// The distinct centred readings of each label's Design-Train records.
+    pub exemplars: Vec<Vec<Vec<f32>>>,
     /// `separable[a][b]`: the slot can tell label `a` from label `b`.
     pub separable: Vec<Vec<bool>>,
 }
@@ -142,15 +146,28 @@ impl SlotModel {
         let separable = (0..classes)
             .map(|a| (0..classes).map(|b| a != b && cosine(&centroids[a], &centroids[b]).is_some_and(|c| c < SEPARABLE_COS)).collect())
             .collect();
-        Self { name: name.into(), mean, centroids, separable }
+        let mut model = Self { name: name.into(), mean, exemplars: vec![Vec::new(); classes], separable };
+        let mut seen = std::collections::HashSet::new();
+        for &i in rows {
+            let v = model.produced(reading.row(i));
+            if seen.insert((y[i], v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())) {
+                model.exemplars[y[i]].push(v);
+            }
+        }
+        model
     }
 
     pub fn produced(&self, reading_row: &[f64]) -> Vec<f32> {
         reading_row.iter().zip(&self.mean).map(|(v, m)| (v - m) as f32).collect()
     }
 
-    pub fn matched(&self, label: usize) -> &[f32] {
-        self.centroids.get(label).map_or(&[], Vec::as_slice)
+    /// The exemplar of `label` nearest to `produced`; empty if the label has none.
+    pub fn matched(&self, label: usize, produced: &[f32]) -> Vec<f32> {
+        self.exemplars
+            .get(label)
+            .and_then(|e| e.iter().max_by(|a, b| cosine(produced, a).unwrap_or(-2.0).total_cmp(&cosine(produced, b).unwrap_or(-2.0))))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 

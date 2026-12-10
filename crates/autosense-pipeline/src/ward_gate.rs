@@ -1,6 +1,6 @@
 //! The two-tier runtime gate for one panel: fit, calibrate, decide.
 //!
-//! Fitting reads Design-Train (matched vectors) and Design-Select (known-good
+//! Fitting reads Design-Train (exemplars for matched vectors) and Design-Select (known-good
 //! and known-bad scores for calibration) and nothing else.
 //!
 //! Policy, stated because it is a choice:
@@ -94,9 +94,9 @@ impl WardGate {
                     let produced = m.produced(cands[*i].reading.row(r));
                     for l in 0..k {
                         if l == c.y[r] {
-                            good.push(cosine(&produced, m.matched(l)));
+                            good.push(cosine(&produced, &m.matched(l, &produced)));
                         } else if m.separable[c.y[r]][l] {
-                            bad.push(cosine(&produced, m.matched(l)));
+                            bad.push(cosine(&produced, &m.matched(l, &produced)));
                         }
                     }
                 }
@@ -114,14 +114,14 @@ impl WardGate {
             })
             .collect();
         let report = json!({ "guard_id": uuid, "policy": "AllRequired", "target_far": autosense_ward::TARGET_FAR, "alpha": autosense_ward::ALPHA,
-            "calibrated_on": "design-select", "matched_vectors_from": "design-train", "slot_bits": bits_json, "slots": table });
+            "calibrated_on": "design-select", "matched_vectors_from": "design-train, nearest exemplar with the claimed label", "slot_bits": bits_json, "slots": table });
         Ok(Self { profile, slots, formal: FormalIndex::build(&c.atoms, k), report })
     }
 
     /// Tier 2 alone: the slots that reject `label` for row `row`, empty if it passes.
     pub fn ward(&self, cands: &[Cand], row: usize, label: usize) -> Result<Vec<u16>> {
-        let produced = self.slots.iter().map(|(i, m)| (*i as u16, m.produced(cands[*i].reading.row(row)))).collect();
-        let matched = self.slots.iter().map(|(i, m)| (*i as u16, m.matched(label).to_vec())).collect();
+        let produced: Vec<(u16, Vec<f32>)> = self.slots.iter().map(|(i, m)| (*i as u16, m.produced(cands[*i].reading.row(row)))).collect();
+        let matched = self.slots.iter().zip(&produced).map(|((i, m), p)| (*i as u16, m.matched(label, &p.1))).collect();
         let v = check(&self.profile, produced, matched).map_err(refuse)?;
         Ok(v.per_slot.iter().filter(|s| !s.pass).map(|s| s.slot.0).collect())
     }
@@ -199,8 +199,9 @@ impl WardGate {
             for (i, m) in &self.slots {
                 if let Source::Dsl { spec } = &cands[*i].source {
                     let r = spec.reading(std::slice::from_ref(atom));
-                    produced.push((*i as u16, m.produced(r.row(0))));
-                    matched.push((*i as u16, m.matched(label).to_vec()));
+                    let p = m.produced(r.row(0));
+                    matched.push((*i as u16, m.matched(label, &p)));
+                    produced.push((*i as u16, p));
                 }
             }
             Ok(check(&self.profile, produced, matched).map_err(refuse)?.overall_pass)
