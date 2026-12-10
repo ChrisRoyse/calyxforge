@@ -85,6 +85,15 @@ out=$($BIN/autosense-verify counts --store "$T/no/such/store" --allow-missing 2>
 expect "10 read-only look at a store that does not exist" '"db_exists":false' "$out"
 if [ -e "$T/no" ]; then fail=$((fail+1)); echo "FAIL  10 the read-only look created a directory"; else pass=$((pass+1)); echo "ok    10b nothing was created on disk"; fi
 
+# 11: a sense computed outside the binary is pinned by the hash of its reading file. Flip one byte in a copy.
+f32=$(ls "$RUN"/panel*/*.f32 2>/dev/null | head -1)
+if [ -n "$f32" ]; then
+  d=$(basename "$(dirname "$f32")"); mkdir -p "$T/run"; cp -r "$RUN/$d" "$T/run/"; [ -d "$RUN/sealed" ] && cp -r "$RUN/sealed" "$T/run/"
+  printf '' | dd of="$T/run/$d/$(basename "$f32")" bs=1 seek=100 conv=notrunc 2>/dev/null
+  out=$($BIN/autosense-run verify-fsv --store "$STORE" "${C[@]}" --run "$T/run" 2>&1)
+  expect "11 a reading file altered after its panel was frozen" "reading_files_mismatched[^]]*$(basename "$f32")" "$out"
+fi
+
 listing > "$T/after"
 if cmp -s "$T/before" "$T/after"; then pass=$((pass+1)); echo "ok    bundle is byte-for-byte and mtime-for-mtime unchanged ($(wc -l < "$T/before") listing lines)"
 else fail=$((fail+1)); echo "FAIL  the bundle changed:"; diff "$T/before" "$T/after" | head -5; fi
