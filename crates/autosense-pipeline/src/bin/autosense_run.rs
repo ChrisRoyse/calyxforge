@@ -56,6 +56,16 @@ enum Cmd {
         #[arg(long)]
         proposal: PathBuf,
     },
+    /// Arm 2: what a fixed panel of instruments carries, on Design-Select.
+    /// Spends no Eval-Certify shot and seats nothing.
+    BaselineVerdict {
+        #[command(flatten)]
+        common: Common,
+        #[arg(long)]
+        proposals: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
+    },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
         #[command(flatten)]
@@ -232,10 +242,41 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
         "certified_bits_before": before.certified_bits, "certified_bits_after": after.certified_bits, "eval_entropy_bits": after.eval_entropy_bits }))
 }
 
+fn baseline_verdict(common: &Common, proposals: &Path, report_path: &Path) -> Result<Value> {
+    let store = Store::open_rw(&common.store)?;
+    let ledger = Ledger::new(&store);
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
+    let mut usable = Vec::new();
+    let mut refused = Vec::new();
+    for s in load_sources(proposals)? {
+        match s.reading(&c, proposals) {
+            Ok(reading) => usable.push(Cand { source: s, reading }),
+            Err(e) => refused.push(json!({ "name": s.name(), "refusal": e })),
+        }
+    }
+    let train = [Split::DesignTrain];
+    let mut singles = Vec::new();
+    for k in &usable {
+        let s = sufficiency(&c, &[k], &train, Split::DesignTrain, Split::DesignSelect)?;
+        singles.push(json!({ "name": k.source.name(), "signal_kind": k.source.signal_kind(), "sha256": k.source.sha256(),
+            "outcome_bits_certified": s.certified_bits, "outcome_log_loss_bits": s.log_loss_bits, "identity_bits": s.identity_bits, "unconverged_fits": s.unconverged_fits }));
+    }
+    let joint = sufficiency(&c, &usable.iter().collect::<Vec<_>>(), &train, Split::DesignTrain, Split::DesignSelect)?;
+    let sufficient = joint.certified_bits >= joint.eval_entropy_bits;
+    let verdict = if sufficient { "SUFFICIENT" } else { "INSUFFICIENT" };
+    let report = json!({ "status": "baseline", "dataset": common.dataset, "split": "design-select", "instruments": singles, "refused": refused,
+        "joint": joint, "verdict": verdict, "deficit_bits": (joint.eval_entropy_bits - joint.certified_bits).max(0.0) });
+    std::fs::write(report_path, serde_json::to_vec_pretty(&report).map_err(io)?).map_err(io)?;
+    ledger.append(EntryKind::DesignScreen, "baseline-verdict", report.clone())?;
+    Ok(json!({ "status": "baseline", "verdict": verdict, "instruments": usable.len(), "refused": refused.len(),
+        "eval_entropy_bits": joint.eval_entropy_bits, "certified_bits": joint.certified_bits, "report": report_path }))
+}
+
 fn main() -> ExitCode {
     let out = match Cli::parse().cmd {
         Cmd::ProposeWake { common, arm, budget, out, split } => propose_wake(&common, &arm, budget, &out, &split),
         Cmd::Probe { common, proposal } => probe(&common, &proposal),
+        Cmd::BaselineVerdict { common, proposals, report } => baseline_verdict(&common, &proposals, &report),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {

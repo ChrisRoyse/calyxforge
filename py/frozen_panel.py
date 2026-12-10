@@ -20,7 +20,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from common import PROBE_ROWS, digest, graph_text, read_shadows, sha256_tree, table_text, write_reading
 
-BATCH = 64
+# One atom per forward pass: a transform must be a pure function of its atom,
+# and padding or length-sorted batching makes a reading depend on its batch.
+BATCH = 1
 
 
 def views(rows):
