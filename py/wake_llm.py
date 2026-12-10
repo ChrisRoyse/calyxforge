@@ -54,6 +54,18 @@ def gpu_used_by(pid):
     return sum(int(l.split(",")[1]) for l in out.splitlines() if l.strip() and int(l.split(",")[0]) == pid)
 
 
+def spec_name(v):
+    """The candidate name inside a proposal's source, wherever the encoding puts it."""
+    if isinstance(v, dict):
+        if isinstance(v.get("name"), str):
+            return v["name"]
+        for x in v.values():
+            n = spec_name(x)
+            if n:
+                return n
+    return None
+
+
 def build_prompt(inputs, collisions, prior, n):
     lines = ["Each record has three parts.",
              "table: 8 numbers, each an integer 0..5 plus small noise.",
@@ -89,6 +101,7 @@ def main():
     ap.add_argument("--server", required=True, help="path to llama-server")
     ap.add_argument("--collisions", required=True)
     ap.add_argument("--prior", nargs="*", default=[], help="sleep reports of earlier generations")
+    ap.add_argument("--prior-proposals", nargs="*", default=[], help="proposal directories of earlier generations, to print their expressions")
     ap.add_argument("--generation", type=int, required=True)
     ap.add_argument("--budget", type=int, default=32)
     ap.add_argument("--out", required=True)
@@ -109,6 +122,13 @@ def main():
     rng = random.Random(args.seed + args.generation)
     prior, seen = [], set()
     shows = {}
+    for d in args.prior_proposals:
+        for f in sorted(os.listdir(d)):
+            if f.endswith(".json"):
+                p = json.load(open(os.path.join(d, f)))
+                name = spec_name(p.get("source"))
+                if name and "show" in p:
+                    shows[name] = p["show"]
     for path in args.prior:
         rep = json.load(open(path))
         for f in rep.get("_shows", []):
