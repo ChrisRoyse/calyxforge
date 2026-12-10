@@ -11,8 +11,7 @@ all pair tables trained jointly; on a rehearsal cohort both fitted their
 training trajectories and read nothing on Design-Select.
 
 A fifth of the Design-Train lineage groups is held out. A pair table is kept
-only if its loss on those groups beats the loss of an untrained table by a
-margin; each kept table is emitted as its own candidate instrument. A residual
+only if its loss on those groups beats chance, ln(n - 1), by a margin; each kept table is emitted as its own candidate instrument. A residual
 head (a small MLP on the kept tables' embeddings, trained by cross-entropy on
 the outcome, early-stopped on the same held-out groups) is one more candidate.
 
@@ -119,8 +118,6 @@ def train_table(a, b, cat, txt, group, fit, val, seed, steps=400, groups_per_bat
     model = PairTable(a, b, txt.shape[1]).to(device)
     ct, tt = torch.tensor(cat, device=device), torch.tensor(txt, device=device)
     val_lab = torch.tensor(np.unique([group[i] for i in val], return_inverse=True)[1], device=device)
-    with torch.no_grad():
-        untrained = float(supcon(model(ct[val], tt[val]), val_lab))
     opt = torch.optim.SGD(model.parameters(), lr=0.5, momentum=0.9)
     by = {}
     for i in fit:
@@ -139,7 +136,7 @@ def train_table(a, b, cat, txt, group, fit, val, seed, steps=400, groups_per_bat
         opt.step()
     with torch.no_grad():
         held_out = float(supcon(model(ct[val], tt[val]), val_lab))
-    return model.cpu().eval(), {"held_out_loss": held_out, "untrained_held_out_loss": untrained}
+    return model.cpu().eval(), {"held_out_loss": held_out, "chance_loss": float(np.log(len(val) - 1)), "steps": steps}
 
 
 def train_residual(tables, cat, txt, y, fit, val, classes, seed, epochs=200, device="cuda"):
@@ -233,9 +230,11 @@ def main():
     pairs = [(a, b) for a in range(12) for b in range(a + 1, 12)] + [(-1, b) for b in range(12)]
     kept, trained = [], 0
     for a, b in pairs:
-        model, info = train_table(a, b, cat, txt, g_train, fit, val, args.seed)
+        # A word table sums over every word of the text, so the one word that
+        # matters is a small part of each embedding and it needs more steps.
+        model, info = train_table(a, b, cat, txt, g_train, fit, val, args.seed, steps=4000 if a < 0 else 400)
         trained += 1
-        if info["held_out_loss"] < info["untrained_held_out_loss"] - MARGIN_NATS:
+        if info["held_out_loss"] < info["chance_loss"] - MARGIN_NATS:
             name = f"pair__{'words' if a < 0 else FIELDS[a]}__{FIELDS[b]}"
             kept.append((a, b, model))
             emit(name, {"kind": "pair", "a": a, "b": b, "state": model.state_dict(), "vocab": vocab}, info)
