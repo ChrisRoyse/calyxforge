@@ -1,0 +1,175 @@
+//! Writer CLI. Refusals go to stderr as JSON with exit status 2.
+
+use autosense::error::{Code, Refusal, Result};
+use autosense::ledger::Ledger;
+use autosense::sealed::{open_sealed, persist_seal, read_split};
+use autosense::split::{AtomRef, Split, seal};
+use autosense::train_gate::{GateInput, train_gate};
+use autosense::{Role, Store};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "autosense", about = "AutoSense harness (writer)")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RoleArg {
+    Proposer,
+    Selector,
+    Certifier,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Assign atoms to the four splits by lineage group and seal them.
+    SealSplits {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        dataset: String,
+        /// JSON lines: {"id": "...", "group": "..."}
+        #[arg(long)]
+        atoms: PathBuf,
+        #[arg(long)]
+        seed: String,
+    },
+    /// List the atom ids of one split, if the role may read it.
+    ReadSplit {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        dataset: String,
+        #[arg(long, value_enum)]
+        role: RoleArg,
+        #[arg(long)]
+        split: String,
+    },
+    /// Spend one Eval-Certify shot for a candidate.
+    ReserveEvalShot {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        candidate: String,
+    },
+    /// Open Sealed-Final. Irreversible.
+    OpenSealedTest {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        dataset: String,
+        #[arg(long)]
+        atoms: PathBuf,
+        #[arg(long)]
+        confirm_single_use: bool,
+    },
+    /// Evaluate the training gate. Fails closed.
+    TrainGated {
+        #[arg(long)]
+        admitted_senses: usize,
+        #[arg(long)]
+        certified_bits: f64,
+        #[arg(long)]
+        anchor_entropy: f64,
+        #[arg(long)]
+        classes: usize,
+        /// Source of the anchor; blank means ungrounded.
+        #[arg(long, default_value = "")]
+        anchor_source: String,
+        #[arg(long, default_value_t = f64::NAN)]
+        anchor_confidence: f64,
+    },
+}
+
+fn read_atoms(path: &Path) -> Result<Vec<AtomRef>> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        Refusal::new(Code::ErrIo, format!("read {}: {e}", path.display()), "check the atoms path")
+    })?;
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .enumerate()
+        .map(|(i, l)| {
+            serde_json::from_str(l).map_err(|e| {
+                Refusal::new(
+                    Code::ErrValidation,
+                    format!("atoms line {}: {e}", i + 1),
+                    "each line must be {\"id\": ..., \"group\": ...}",
+                )
+            })
+        })
+        .collect()
+}
+
+fn run(cli: Cli) -> Result<Value> {
+    match cli.cmd {
+        Cmd::SealSplits { store, dataset, atoms, seed } => {
+            let atoms = read_atoms(&atoms)?;
+            let (manifest, assignment) = seal(&dataset, &seed, &atoms)?;
+            let store = Store::open_rw(&store)?;
+            persist_seal(&store, &manifest, &assignment)?;
+            Ok(json!({ "status": "sealed", "manifest": manifest }))
+        }
+        Cmd::ReadSplit { store, dataset, role, split } => {
+            let role = match role {
+                RoleArg::Proposer => Role::Proposer,
+                RoleArg::Selector => Role::Selector,
+                RoleArg::Certifier => Role::Certifier,
+            };
+            let split = Split::parse(&split)?;
+            autosense::authorize(role, split)?;
+            let store = Store::open_ro(&store)?;
+            let ids = read_split(&store, &dataset, role, split)?;
+            Ok(json!({ "split": split.as_str(), "n_atoms": ids.len(), "ids": ids }))
+        }
+        Cmd::ReserveEvalShot { store, candidate } => {
+            let store = Store::open_rw(&store)?;
+            let entry = Ledger::new(&store).reserve_eval_shot(&candidate)?;
+            Ok(json!({ "status": "reserved", "entry": entry }))
+        }
+        Cmd::OpenSealedTest { store, dataset, atoms, confirm_single_use } => {
+            let atoms = read_atoms(&atoms)?;
+            let store = Store::open_rw(&store)?;
+            let ids = open_sealed(&store, &dataset, &atoms, confirm_single_use)?;
+            Ok(json!({ "status": "consumed", "n_atoms": ids.len(), "ids": ids }))
+        }
+        Cmd::TrainGated {
+            admitted_senses,
+            certified_bits,
+            anchor_entropy,
+            classes,
+            anchor_source,
+            anchor_confidence,
+        } => {
+            let grounded = !anchor_source.trim().is_empty()
+                && anchor_confidence.is_finite()
+                && anchor_confidence > 0.0
+                && anchor_confidence <= 1.0;
+            train_gate(GateInput {
+                anchor_grounded: grounded,
+                admitted_senses,
+                certified_bits_lower: certified_bits,
+                anchor_entropy_bits: anchor_entropy,
+                n_classes: classes,
+            })?;
+            Ok(json!({ "status": "sufficient" }))
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(v) => {
+            println!("{v}");
+            ExitCode::SUCCESS
+        }
+        Err(r) => {
+            eprintln!("{}", serde_json::to_string(&r).unwrap_or_else(|_| r.to_string()));
+            ExitCode::from(2)
+        }
+    }
+}
