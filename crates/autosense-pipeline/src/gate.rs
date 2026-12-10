@@ -254,14 +254,17 @@ pub fn assay_outcome(
 
     let (gate_usable, mut verdict, mut reason) = conclude(&gain, &controls, unconverged);
     // Direct-description / key-fingerprint check. Only standalone: given a
-    // seated panel, an honest candidate may fit alone and add nothing.
+    // seated panel, an honest candidate may fit alone and add nothing. A
+    // fingerprint fits the lineage groups it was built on and does not
+    // transfer: it cannot be admitted on held-out groups, and what it shows
+    // there is less than half of what it shows in-sample.
     let train_fit_bits = prob.train_fit_bits(cand);
-    let fingerprint_detected = seated.is_empty() && train_fit_bits >= DELTA_BITS && gain.upper < DELTA_BITS;
+    let fingerprint_detected = seated.is_empty() && train_fit_bits >= DELTA_BITS && gain.lower < DELTA_BITS && gain.mean < PLANTED_RECOVERY * train_fit_bits;
     if fingerprint_detected {
         verdict = Verdict::NotAdmitted;
         reason = format!(
-            "ERR_FINGERPRINT_KEY_DETECTED: fits its own lineage groups ({train_fit_bits:.3} bits in-sample) and does not transfer to held-out groups (upper bound {:.4})",
-            gain.upper
+            "ERR_FINGERPRINT_KEY_DETECTED: fits its own lineage groups ({train_fit_bits:.3} bits in-sample) and does not transfer to held-out groups ({:.4} bits, interval [{:.4}, {:.4}])",
+            gain.mean, gain.lower, gain.upper
         );
     }
     Ok(AnchorReport {
