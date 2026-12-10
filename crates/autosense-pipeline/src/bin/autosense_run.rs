@@ -119,6 +119,17 @@ enum Cmd {
         #[arg(long)]
         prompt_sha256: String,
     },
+    /// Read-only verification of a finished run: re-derives the data hashes,
+    /// the split seal, the ledger chain, the shot count, every frozen panel
+    /// and the sealed verdict's Merkle root. Opens the store read-only and
+    /// writes nothing. Exits non-zero if any check fails.
+    VerifyFsv {
+        #[command(flatten)]
+        common: Common,
+        /// The run directory (panel/, sealed/).
+        #[arg(long)]
+        run: PathBuf,
+    },
     /// Fit the two-tier runtime gate for a panel on the design splits and
     /// show both tiers on Design-Select: honest, mislabelled and tampered
     /// records. Reads no evaluation split and spends no shot.
@@ -427,6 +438,85 @@ fn gate_probe(_: &Common, _: &str, _: &Path) -> Result<Value> {
     Err(Refusal::new(Code::ErrValidation, "this binary was built without the `ward` feature", "build with --features ward on a host with the Calyx tree"))
 }
 
+fn sha256_of(path: &Path) -> Result<String> {
+    use sha2::Digest;
+    Ok(hex::encode(sha2::Sha256::digest(std::fs::read(path).map_err(io)?)))
+}
+
+fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
+    use autosense_pipeline::sealed_test::{ArmResult, merkle_root};
+    let store = Store::open_ro(&common.store)?;
+    let mut checks: Vec<Value> = Vec::new();
+    let mut check = |name: &str, ok: bool, detail: Value| checks.push(json!({ "check": name, "ok": ok, "detail": detail }));
+    // 1. Data files against the cohort manifest.
+    let manifest = read_json(&common.data.join("manifest.json"))?;
+    let mut bad = Vec::new();
+    let files = manifest["sha256"].as_object().cloned().unwrap_or_default();
+    for (file, want) in &files {
+        if sha256_of(&common.data.join(file)).ok().as_deref() != want.as_str() {
+            bad.push(file.clone());
+        }
+    }
+    check("data files match the cohort manifest", !files.is_empty() && bad.is_empty(), json!({ "files": files.len(), "mismatched": bad }));
+    // 2. The split seal, recomputed from the atoms.
+    let atoms: Vec<autosense::split::AtomRef> =
+        std::fs::read_to_string(common.data.join("atoms.jsonl")).map_err(io)?.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).map_err(io)).collect::<Result<_>>()?;
+    let stored = autosense::sealed::load_manifest(&store, &common.dataset)?;
+    let (recomputed, _) = autosense::split::seal(&common.dataset, &stored.seed, &atoms)?;
+    check("split seal recomputed from atoms equals the stored seal", recomputed == stored, json!({ "manifest_sha256": stored.manifest_sha256 }));
+    // 3. Ledger chain and the shot budget.
+    let ledger = Ledger::new(&store);
+    let chain = ledger.verify_chain();
+    check("ledger hash chain is unbroken", chain.is_ok(), json!({ "entries": chain.as_ref().ok(), "error": chain.as_ref().err() }));
+    let entries = ledger.entries()?;
+    let shots = ledger.eval_shots_used()?;
+    check("Eval-Certify shots are within the budget", shots <= autosense::contract::M_MAX, json!({ "used": shots, "budget": autosense::contract::M_MAX }));
+    let reserved: std::collections::BTreeSet<&str> = entries.iter().filter(|e| e.kind == EntryKind::EvalCertifyShot).map(|e| e.subject.as_str()).collect();
+    let unreserved: Vec<&str> = entries.iter().filter(|e| e.kind == EntryKind::EvalCertifyResult && !reserved.contains(e.subject.as_str())).map(|e| e.subject.as_str()).collect();
+    check("every Eval-Certify result has a shot reserved for its candidate", unreserved.is_empty(), json!({ "results_without_reservation": unreserved }));
+    let order_ok = entries.iter().filter(|e| e.kind == EntryKind::EvalCertifyResult).all(|r| entries.iter().any(|s| s.kind == EntryKind::EvalCertifyShot && s.subject == r.subject && s.seq < r.seq));
+    check("each shot was reserved before its result was written", order_ok, json!(null));
+    // 4. Frozen panels against the ledger.
+    let frozen: Vec<Value> = entries.iter().filter(|e| e.subject == "panel-frozen").map(|e| e.payload["panel"].clone()).collect();
+    let mut panels = Vec::new();
+    if let Ok(dir) = std::fs::read_dir(run.join("panel")) {
+        let mut files: Vec<PathBuf> = dir.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        files.sort();
+        for f in files {
+            let v = read_json(&f)?;
+            let sources: Vec<Source> = serde_json::from_value(v["panel"].clone()).map_err(io)?;
+            let hashes: Vec<String> = sources.iter().map(Source::sha256).collect();
+            let listed = json!(hashes) == v["sha256"];
+            let in_ledger = frozen.contains(&json!(hashes));
+            panels.push(json!({ "file": f.file_name().map(|n| n.to_string_lossy().to_string()), "senses": hashes.len(), "hashes_match_contents": listed, "recorded_in_ledger": in_ledger }));
+        }
+    }
+    check("every panel file hashes to its listed senses and was recorded in the ledger", !panels.is_empty() && panels.iter().all(|p| p["hashes_match_contents"] == true && p["recorded_in_ledger"] == true), json!(panels));
+    // 5. The sealed verdict.
+    let consumed = autosense::sealed::is_consumed(&store, &common.dataset)?;
+    let verdict_path = run.join("sealed").join("sealed_verdict.json");
+    if consumed {
+        let bytes = std::fs::read(&verdict_path).map_err(io)?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(io)?;
+        let arms: Vec<ArmResult> = serde_json::from_value(v["arms"].clone()).map_err(io)?;
+        let root = merkle_root(&arms);
+        let in_store = store.get(Cf::SealedVerdicts, format!("{}\x1fverdict", common.dataset).as_bytes())?;
+        let in_ledger = entries.iter().filter(|e| e.subject == "sealed-verdict").map(|e| e.payload["merkle_root"].clone()).collect::<Vec<_>>();
+        check("sealed verdict's Merkle root recomputed from its arms equals the stated root", json!(root) == v["merkle_root"], json!({ "recomputed": root, "stated": v["merkle_root"] }));
+        check("sealed verdict file is byte-identical to the copy in the store", in_store.as_deref() == Some(bytes.as_slice()), json!(null));
+        check("the ledger records exactly one sealed verdict, with this root", in_ledger == vec![json!(root)], json!({ "ledger_roots": in_ledger }));
+        check("the ledger records exactly one opening of the sealed split", entries.iter().filter(|e| e.kind == EntryKind::SealedOpened).count() == 1, json!(null));
+    } else {
+        check("sealed split is unopened and no verdict exists", !verdict_path.exists() && !entries.iter().any(|e| e.kind == EntryKind::SealedOpened), json!(null));
+    }
+    let failed = checks.iter().filter(|c| c["ok"] != true).count();
+    let body = json!({ "status": if failed == 0 { "verified" } else { "FAILED" }, "dataset": common.dataset, "sealed_consumed": consumed, "checks": checks.len(), "failed": failed, "results": checks, "store_opened": "read-only" });
+    if failed > 0 {
+        return Err(Refusal::new(Code::ErrSealMismatch, body.to_string(), "the bundle does not reproduce; do not rely on it"));
+    }
+    Ok(body)
+}
+
 fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &Path) -> Result<Value> {
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
@@ -680,6 +770,7 @@ fn main() -> ExitCode {
             open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use, no_runtime_gate)
         }
         Cmd::GateProbe { common, arm, report } => gate_probe(&common, &arm, &report),
+        Cmd::VerifyFsv { common, run } => verify_fsv(&common, &run),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {
