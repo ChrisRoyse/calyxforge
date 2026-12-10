@@ -31,8 +31,11 @@ def views(rows):
 
 
 def snapshot(repo):
-    from huggingface_hub import snapshot_download
-    return snapshot_download(repo)
+    """The one cached snapshot directory of `repo`; its name is the revision."""
+    from huggingface_hub.constants import HF_HUB_CACHE
+    root = os.path.join(HF_HUB_CACHE, "models--" + repo.replace("/", "--"), "snapshots")
+    (rev,) = os.listdir(root)
+    return os.path.join(root, rev)
 
 
 def st_encoder(repo):
@@ -109,7 +112,7 @@ def main():
                                capture_output=True, text=True, check=True).stdout.strip()
         model_hash = sha256_tree(snapshot(repo)) if repo else "none:raw-shadow"
         body = write_reading(args.out, name, arr, arm="frozen-panel", track="frozen-panel", signal_kind="frozen_embedder",
-                             model_sha256=model_hash, determinism=(digest(arr), probe), extra={"model": repo or "raw"})
+                             model_sha256=model_hash, determinism=(digest(arr), probe), extra={"model": repo or "raw", "revision": os.path.basename(snapshot(repo)) if repo else None})
         print(name, arr.shape, "deterministic" if digest(arr) == probe else "NONDETERMINISTIC", body["source"]["sha256"][:12], flush=True)
 
 
