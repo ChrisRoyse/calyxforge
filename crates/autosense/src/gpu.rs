@@ -1,10 +1,9 @@
 //! GPU exclusivity preflight.
 //!
-//! Owner ruling T1 (issue #3): the GPU is exclusive during runs. The owner
-//! stops other tenants; this code only observes and refuses. It never stops,
-//! signals or restarts a process.
+//! Owner ruling T1/T5 (issue #3): a run declares the VRAM it needs and
+//! refuses to start if that much is not free. This code only observes; it
+//! never stops, signals or restarts a process.
 
-use crate::contract::MIN_FREE_VRAM_MIB;
 use crate::error::{Code, Refusal, Result};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
@@ -80,9 +79,9 @@ pub fn snapshot() -> Result<GpuSnapshot> {
     parse(&gpu, &apps)
 }
 
-/// Refuses unless at least [`MIN_FREE_VRAM_MIB`] is free.
-pub fn require_exclusive(snap: &GpuSnapshot) -> Result<()> {
-    if snap.free_mib() >= MIN_FREE_VRAM_MIB {
+/// Refuses unless at least `need_mib` is free.
+pub fn require_free(snap: &GpuSnapshot, need_mib: u64) -> Result<()> {
+    if snap.free_mib() >= need_mib {
         return Ok(());
     }
     let who: Vec<String> =
@@ -90,11 +89,11 @@ pub fn require_exclusive(snap: &GpuSnapshot) -> Result<()> {
     Err(Refusal::new(
         Code::ErrGpuNotExclusive,
         format!(
-            "{} MiB free of {}, below the {MIN_FREE_VRAM_MIB} MiB a run requires; tenants: [{}]",
+            "{} MiB free of {}, below the {need_mib} MiB this run declared; tenants: [{}]",
             snap.free_mib(),
             snap.total_mib,
             who.join("; ")
         ),
-        "the owner frees the GPU before a run; AutoSense does not stop other tenants",
+        "free the GPU or lower the declared need; this command does not stop other tenants",
     ))
 }
