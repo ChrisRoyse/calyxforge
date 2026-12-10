@@ -94,7 +94,9 @@ def main():
             fa.write(json.dumps({"id": m["id"], "group": m["group"], "oracle": "docker"}) + "\n")
             fy.write(json.dumps({"id": m["id"], "y": index[final(r)], "source": source, "confidence": 1.0, "item": r["item"]}) + "\n")
             # The assay pipeline's record type; the code domain's inputs are in code_atoms.jsonl.
-            fs.write(json.dumps({"id": m["id"], "table": [0.0] * 8, "text": m["group"], "graph": [0] * 4}) + "\n")
+            # Its text binds the record's content address to the patch bytes.
+            patch_sha = hashlib.sha256((m["pre"] + "\x1f" + m["post"]).encode()).hexdigest()
+            fs.write(json.dumps({"id": m["id"], "table": [0.0] * 8, "text": m["group"] + " " + patch_sha, "graph": [0] * 4}) + "\n")
             # What a sense may read: the codebase location and the patch. Not the operator name, not any test.
             fc.write(json.dumps({"id": m["id"], "package": m["package"], "module": m["module"], "qualname": m["qualname"], "pre": m["pre"], "post": m["post"]}) + "\n")
     h = lambda cs: -sum(v / n * math.log2(v / n) for v in cs.values() if v)

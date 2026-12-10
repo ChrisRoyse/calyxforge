@@ -757,7 +757,11 @@ fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, t
 }
 
 fn main() -> ExitCode {
-    let out = match Cli::parse().cmd {
+    let cli = Cli::parse();
+    if let Cmd::DryRunArms { common, .. } | Cmd::OpenSealedTest { common, .. } = &cli.cmd {
+        autosense_pipeline::sealed_test::BINARY_POSITIVE.with(|b| b.set(autosense_pipeline::sealed_test::binary_positive_class(&common.data)));
+    }
+    let out = match cli.cmd {
         Cmd::ProposeWake { common, arm, budget, out, split } => propose_wake(&common, &arm, budget, &out, &split),
         Cmd::Probe { common, proposal } => probe(&common, &proposal),
         Cmd::BaselineVerdict { common, proposals, report } => baseline_verdict(&common, &proposals, &report),

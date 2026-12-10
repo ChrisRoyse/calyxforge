@@ -8,7 +8,7 @@ use autosense_pipeline::collisions::mine;
 use autosense_pipeline::dsl::{Expr, Spec};
 use autosense_pipeline::llm_import::{Ctx, import};
 use autosense_pipeline::search::word_fields;
-use autosense_pipeline::sealed_test::{ArmResult, ece, merkle_root, score_predictions};
+use autosense_pipeline::sealed_test::{ArmResult, binary_readout, ece, merkle_root, score_predictions};
 use autosense_pipeline::sleep::Cand;
 use autosense_shadowbox::generate;
 use serde_json::json;
@@ -179,7 +179,7 @@ fn predictions_are_scored_against_labels_and_silence_counts_as_wrong() {
 fn merkle_root_ignores_arm_order_and_moves_when_any_result_moves() {
     let arm = |name: &str, served: bool| ArmResult {
         arm: name.into(), panel: vec![], panel_sha256: vec![], admitted_senses: 0, rows: 10, coverage: 1.0, accuracy: None, ece: None, sufficiency: None,
-        gate: json!(null), served, runtime_gate: json!(null), notes: vec![],
+        gate: json!(null), served, binary: json!(null), runtime_gate: json!(null), notes: vec![],
     };
     let (a, b, c) = (arm("a", true), arm("b", false), arm("c", true));
     let root = merkle_root(&[a.clone(), b.clone(), c.clone()]);
@@ -188,4 +188,26 @@ fn merkle_root_ignores_arm_order_and_moves_when_any_result_moves() {
     assert_ne!(root, merkle_root(&[a.clone(), b.clone()]));
     assert_ne!(merkle_root(&[a]), merkle_root(&[]));
     assert_eq!(root.len(), 64);
+}
+
+#[test]
+fn binary_readout_matches_cases_with_known_answers() {
+    // Three classes, class 0 positive, 40 rows in 40 groups: 10 positives.
+    let y: Vec<usize> = (0..40).map(|i| if i < 10 { 0 } else { 1 + i % 2 }).collect();
+    let g: Vec<usize> = (0..40).collect();
+    // A perfect, confident predictor.
+    let perfect: Vec<f64> = y.iter().flat_map(|l| (0..3).map(move |k| if k == *l { 1.0 } else { 0.0 })).collect();
+    let v = binary_readout(&perfect, 3, &y, &g, 0).unwrap();
+    assert_eq!(v["accuracy"]["mean"], 1.0);
+    assert!((v["entropy_bits"].as_f64().unwrap() - 0.8112781244591328).abs() < 1e-12); // h2(0.25)
+    assert!((v["certified_bits"].as_f64().unwrap() - 0.8112781244591328).abs() < 1e-6);
+    assert!(v["fano_error_floor"].as_f64().unwrap() < 1e-6);
+    assert_eq!(v["majority_baseline_accuracy"], 0.75);
+    // A predictor that only knows the base rate: says "not positive" always, certifies nothing, error ceiling near h2(0.25)/2.
+    let prior: Vec<f64> = y.iter().flat_map(|_| [0.25, 0.375, 0.375]).collect();
+    let v = binary_readout(&prior, 3, &y, &g, 0).unwrap();
+    assert_eq!(v["accuracy"]["mean"], 0.75);
+    assert_eq!(v["certified_bits"], 0.0);
+    assert!(v["hellman_raviv_error_ceiling"].as_f64().unwrap() >= 0.40);
+    assert!(v["fano_error_floor"].as_f64().unwrap() > 0.2);
 }

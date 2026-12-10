@@ -52,6 +52,10 @@ pub struct ArmResult {
     pub gate: Value,
     /// Whether the two-tier gate would let this arm's predictor serve.
     pub served: bool,
+    /// The decision anchor Y_bin, read off the same predictor: "is the label
+    /// the positive class or not". Present when the cohort names one.
+    #[serde(default)]
+    pub binary: Value,
     /// The two-tier runtime gate's results for this arm's answers, or why there is none.
     #[serde(default)]
     pub runtime_gate: Value,
@@ -64,6 +68,19 @@ pub struct Scored {
     pub cands: Vec<Cand>,
     /// The arm's answer for each row of the evaluated split, in row order.
     pub predictions: Vec<usize>,
+}
+
+thread_local! {
+    /// Set by the caller from the cohort manifest before scoring.
+    pub static BINARY_POSITIVE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+impl ArmResult {
+    fn binary_from(&mut self, post: &[f64], classes: usize, y: &[usize], groups: &[usize]) {
+        if let Some(k) = BINARY_POSITIVE.with(|b| b.get()).filter(|k| *k < classes) {
+            self.binary = binary_readout(post, classes, y, groups, k).unwrap_or_else(|e| json!({ "refusal": e }));
+        }
+    }
 }
 
 pub fn load_arm(arm: &PanelArm) -> Result<(Vec<Source>, PathBuf)> {
@@ -103,6 +120,48 @@ pub fn ece(confidence: &[f64], correct: &[bool]) -> Option<f64> {
 }
 
 /// Scores one panel arm on `eval_split`, models fitted on `train_splits`.
+/// The cohort's positive class for the binary decision anchor, if its manifest names one.
+pub fn binary_positive_class(data: &Path) -> Option<usize> {
+    let v: Value = serde_json::from_slice(&std::fs::read(data.join("manifest.json")).ok()?).ok()?;
+    v["y_bin_positive_class"].as_u64().map(|k| k as usize)
+}
+
+fn h2(p: f64) -> f64 {
+    if p <= 0.0 || p >= 1.0 { 0.0 } else { -(p * p.log2() + (1.0 - p) * (1.0 - p).log2()) }
+}
+
+/// Binary readout of class posteriors: P(positive) against "label is positive".
+pub fn binary_readout(post: &[f64], classes: usize, y: &[usize], groups: &[usize], positive: usize) -> Result<Value> {
+    let n = y.len();
+    let (mut hits, mut loss, mut conf, mut ok) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..n {
+        let p = post[i * classes + positive].clamp(1e-12, 1.0 - 1e-12);
+        let truth = y[i] == positive;
+        let said = p >= 0.5;
+        hits.push(f64::from(u8::from(said == truth)));
+        loss.push(-(if truth { p } else { 1.0 - p }).log2());
+        conf.push(if said { p } else { 1.0 - p });
+        ok.push(said == truth);
+    }
+    let share = y.iter().filter(|v| **v == positive).count() as f64 / n.max(1) as f64;
+    let entropy = h2(share);
+    let (acc, ll) = (interval(&hits, groups)?, interval(&loss, groups)?);
+    let certified = (entropy - ll.upper).max(0.0);
+    // Fano for two classes: h2(Pe) >= H(Y|Phi); Hellman-Raviv: Pe <= H(Y|Phi) / 2. The equivocation is bounded above by the held-out log-loss.
+    let equivocation = ll.upper.min(1.0).max(0.0);
+    let mut floor = 0.0;
+    let residual = (entropy - certified).max(0.0);
+    let (mut lo, mut hi) = (0.0, 0.5);
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        if h2(mid) < residual.min(1.0) { lo = mid } else { hi = mid }
+        floor = lo;
+    }
+    Ok(json!({ "positive_class": positive, "positive_share": share, "entropy_bits": entropy, "accuracy": acc, "majority_baseline_accuracy": share.max(1.0 - share), "log_loss_bits": ll,
+        "certified_bits": certified, "ece": ece(&conf, &ok), "fano_error_floor": floor, "hellman_raviv_error_ceiling": equivocation / 2.0,
+        "note": "the floor is Fano's inverse binary entropy of the uncertified bits; the ceiling is half the upper bound of held-out log-loss" }))
+}
+
 pub fn score_panel_arm(c: &Cohort, arm: &PanelArm, train_splits: &[Split], fit_split: Split, eval_split: Split, accept_error_ceiling: Option<f64>) -> Result<ArmResult> {
     score_panel_arm_full(c, arm, train_splits, fit_split, eval_split, accept_error_ceiling).map(|s| s.result)
 }
@@ -164,9 +223,12 @@ pub fn score_panel_arm_full(c: &Cohort, arm: &PanelArm, train_splits: &[Split], 
             Err(r) => json!(r),
         },
         served,
+        binary: Value::Null,
         runtime_gate: Value::Null,
         notes,
     };
+    let mut result = result;
+    result.binary_from(&post.data, classes, &prob.y_eval, &prob.g_eval);
     drop(panel);
     Ok(Scored { result, cands, predictions })
 }
@@ -217,6 +279,7 @@ pub fn score_predictions(c: &Cohort, rows: &[usize], path: &Path, arm: &str) -> 
         sufficiency: None,
         gate: json!("none: this arm has no gate"),
         served: true,
+        binary: Value::Null,
         runtime_gate: Value::Null,
         notes: vec![format!("{} of {} answered rows gave a confidence", conf.len(), answered)],
     })
