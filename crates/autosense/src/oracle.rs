@@ -256,6 +256,17 @@ mod tests {
     }
 
     #[test]
+    fn a_sentinel_run_that_collected_no_tests_does_not_count_as_caught() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        // pytest exits 5 when it collects nothing: the suite never ran, so it noticed nothing.
+        let rows: Vec<Value> = lines(&dir.path().join("oracle_runs.jsonl")).unwrap().into_iter().map(|r| if r["id"] == "s1" { run("s1", "good::m.py::f", "sentinel", 0, 5, &[]) } else { r }).collect();
+        write(dir.path(), "oracle_runs.jsonl", &rows);
+        let (audits, _) = audit(dir.path(), 3, true).unwrap();
+        assert_eq!(audits.iter().find(|a| a.id == "ok").unwrap().reason.as_deref(), Some("ORACLE_WEAK_TEST"));
+    }
+
+    #[test]
     fn a_record_without_an_image_digest_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         fixture(dir.path());

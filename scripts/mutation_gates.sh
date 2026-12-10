@@ -17,7 +17,8 @@ for t in "-p autosense-pipeline --test runtime_gate" "-p autosense --lib oracle"
   cargo test -q --target-dir target-mut $t >/dev/null 2>&1 && echo "clean pass   $t" || { echo "CLEAN RUN FAILS: $t"; exit 1; }
 done
 T=(-p autosense-pipeline --test runtime_gate)
-run $G 's/h.update((a.text.len() as u64).to_le_bytes());//' "${T[@]}"
+# Not planted: dropping the text length prefix in content_address. The table and graph are fixed-size arrays and the text is last,
+# so that prefix is redundant and no test can tell the difference (it survived when tried, 2026-12-10).
 run $G 's/\*\*v > TABLE_RANGE.1/false/' "${T[@]}"
 run $G 's/find(|(_, v)| \*\*v > GRAPH_MAX)/find(|(_, _v)| false)/' "${T[@]}"
 run $G 's/if atom.text.trim().is_empty() {/if false {/' "${T[@]}"
