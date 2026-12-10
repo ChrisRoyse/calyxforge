@@ -89,14 +89,18 @@ const vclass=v=>/ADMITTED$/.test(v)&&!/NOT/.test(v)?"ok":/UNDERPOWERED|SELECTED/
 let cur=0,timer=null;
 function tip(e,t){const el=$("#tip");el.innerHTML=t;el.style.display="block";el.style.left=e.clientX+12+"px";el.style.top=e.clientY+12+"px"}
 function chart(pts,ymax,ref,refLabel,unit){ // one series, one axis; pts=[{x:label,y:value,t:tooltip}]
- const W=420,H=170,L=38,R=12,T=14,B=26,n=Math.max(pts.length-1,1);const X=i=>L+(W-L-R)*i/n,Y=v=>T+(H-T-B)*(1-v/ymax);
+ const W=420,H=180,L=38,R=30,T=22,B=26,n=Math.max(pts.length-1,1);const X=i=>L+(W-L-R)*i/n,Y=v=>T+(H-T-B)*(1-v/ymax);
  let g="";for(let k=0;k<=4;k++){const v=ymax*k/4;g+=`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-5}" y="${Y(v)+4}" text-anchor="end">${v.toFixed(unit=="%"?0:1)}${unit=="%"?"%":""}</text>`}
- if(ref!=null)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="var(--ink2)" stroke-dasharray="4 3"/><text x="${W-R}" y="${Y(ref)-4}" text-anchor="end">${refLabel}</text>`;
+ if(ref!=null)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="var(--ink2)" stroke-dasharray="4 3"/><text x="${L+4}" y="${Y(ref)-4}">${refLabel}</text>`;
  const d=pts.map((p,i)=>(i?"L":"M")+X(i)+" "+Y(p.y)).join(" ");
  g+=`<path d="${d}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round"/>`;
- pts.forEach((p,i)=>{g+=`<circle cx="${X(i)}" cy="${Y(p.y)}" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><circle cx="${X(i)}" cy="${Y(p.y)}" r="13" fill="transparent" onmousemove='tip(event,${JSON.stringify(p.t)})' onmouseout='$("#tip").style.display="none"'/><text x="${X(i)}" y="${H-8}" text-anchor="middle">${esc(p.x)}</text>`});
- if(pts.length)g+=`<text x="${X(pts.length-1)-6}" y="${Y(pts[pts.length-1].y)-9}" text-anchor="end" style="fill:var(--ink)">${f(pts[pts.length-1].y,unit=="%"?1:3)}${unit=="%"?"%":" bits"}</text>`;
+ pts.forEach((p,i)=>{g+=`<circle cx="${X(i)}" cy="${Y(p.y)}" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><circle cx="${X(i)}" cy="${Y(p.y)}" r="13" fill="transparent" onmousemove='tip(event,${JSON.stringify(p.t)})' onmouseout='$("#tip").style.display="none"'/><text x="${X(i)}" y="${H-8}" text-anchor="${i==pts.length-1&&i>0?"end":i==0?"start":"middle"}">${esc(p.x)}</text>`});
+ if(pts.length)g+=`<text x="${X(pts.length-1)+6}" y="${Y(pts[pts.length-1].y)+16}" text-anchor="end" style="fill:var(--ink)">${f(pts[pts.length-1].y,unit=="%"?1:3)}${unit=="%"?"%":" bits"}</text>`;
  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img">${g}</svg>`}
+function bars(rows){ // one measure, one bar per panel; rows=[{x,y}] with y in percent
+ const W=420,rowH=26,L=96,R=52;let g="";rows.forEach((r,i)=>{const w=(W-L-R)*r.y/100,y=6+i*rowH;
+  g+=`<text x="${L-8}" y="${y+13}" text-anchor="end">${esc(r.x)}</text><rect x="${L}" y="${y}" width="${W-L-R}" height="16" fill="var(--line)" rx="4"/><path d="M${L} ${y}h${Math.max(w-4,0)}a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-${Math.max(w-4,0)}z" fill="var(--s1)"><title>${esc(r.x)}: ${f(r.y,1)}% of the corpus</title></path><text x="${L+w+6}" y="${y+13}" style="fill:var(--ink)">${f(r.y,1)}%</text>`});
+ return `<svg viewBox="0 0 ${W} ${rows.length*rowH+8}" width="100%" role="img">${g}</svg>`}
 function render(){const D=DATA[$("#ds").value];const ev=D.events.slice(0,cur+1);const last=ev[ev.length-1]||{shots:0};
  $("#pos").max=D.events.length-1;$("#pos").value=cur;$("#posn").textContent=`${cur+1} of ${D.events.length}`;
  const results=ev.filter(e=>e.verdict),screens=ev.filter(e=>e.status);const sc={};screens.forEach(e=>sc[e.status]=(sc[e.status]||0)+1);
@@ -111,11 +115,12 @@ function render(){const D=DATA[$("#ds").value];const ev=D.events.slice(0,cur+1);
  <h3>Ledger tail</h3><div class="log"><table>${ev.slice(-8).reverse().map(e=>`<tr><td class="n">${e.seq}</td><td>${esc(e.kind)}</td><td><code>${esc(e.subject)}</code></td><td><code>${e.hash}</code></td></tr>`).join("")}</table></div>`;
  let mid=`<h2>Invention and kernel compression</h2>`;
  for(const [name,s] of Object.entries(D.sleeps)){const adm=s.steps.filter(x=>x.verdict=="ADMITTED");if(!s.steps.length)continue;
+  if(!adm.some(x=>x.outcome_lower>=0.05)){mid+=`<div class="card"><h3>Run "${esc(name)}"</h3><div class="note">${adm.length} of ${s.steps.length} tested candidates admitted, all on identity only. Certified outcome bits after this run: <b>${f(s.after,4)}</b> of ${f(s.entropy,4)}.</div></div>`;continue}
   let c=0;const pts=[{x:"start",y:Math.max(0,s.before),t:"before this run: "+f(s.before)+" bits"}];
   adm.forEach((x,i)=>{c+=Math.max(0,x.outcome_lower);pts.push({x:"sense "+(i+1),y:Math.min(c,s.entropy),t:esc(x.name)+"<br>outcome lower bound +"+f(x.outcome_lower)+" bits<br>identity lower bound +"+f(x.identity_lower)+" bits<br>admitted on "+esc(x.on.join(", "))})});
   mid+=`<div class="card"><h3>Panel "${esc(name)}": certified outcome bits as senses are admitted</h3>${chart(pts,Math.ceil(s.entropy*4)/4+0.25,s.entropy,"H(Y) = "+f(s.entropy),"bits")}
   <div class="note">Points are running sums of each admitted sense's lower bound on its conditional gain. The panel's certified total after this run (entropy minus the upper bound of held-out log-loss): <b>${f(s.after,4)}</b> of ${f(s.entropy,4)} bits. ${s.steps.length-adm.length} tested candidates were not admitted.</div></div>`}
- const ks=Object.entries(D.kernels);if(ks.length){mid+=`<div class="card"><h3>Lodestar kernel size at recall ≥ 0.95</h3>${chart(ks.map(([k,v])=>({x:k,y:v*100,t:esc(k)+": "+f(v*100,1)+"% of the corpus"})),100,null,"","%")}<div class="note">Share of the design corpus the kernel must keep to reach the recall gate, one measurement per panel (not a time series).</div></div>`}
+ const ks=Object.entries(D.kernels);if(ks.length){mid+=`<div class="card"><h3>Lodestar kernel size at recall ≥ 0.95</h3>${bars(ks.map(([k,v])=>({x:k,y:v*100})))}<div class="note">Share of the design corpus the kernel must keep to reach the recall gate. One measurement per panel; smaller is better.</div></div>`}
  $("#mid").innerHTML=mid;
  let right=`<h2>Two-tier gate output</h2>`;
  if(D.baseline){const b=D.baseline;right+=`<div class="card"><h3>Frozen baseline panel</h3>${tag("REFUSED · "+(b.verdict||b.status||"INSUFFICIENT"),"no")}<div class="note">${b.joint?`certified ${f(b.joint.certified_bits)} of ${f(b.joint.eval_entropy_bits)} bits on Design-Select`:""}</div></div>`}
@@ -123,7 +128,7 @@ function render(){const D=DATA[$("#ds").value];const ev=D.events.slice(0,cur+1);
   <div class="note">Merkle root <code>${D.sealed.merkle_root.slice(0,24)}…</code>. Accuracy of a refused arm is what its probe would score; it serves nothing.</div>`;
   for(const a of D.sealed.arms){const g=a.runtime_gate;if(!g||g.status!="evaluated")continue;const r=g.result;
    right+=`<div class="card"><h3>${a.arm}${g.judged_through_panel_of?" answers, judged through "+g.judged_through_panel_of+"'s panel":""}</h3>
-   ${r.served_wrong==0&&r.served>0?tag("SOLVED + VERIFIED · "+r.served+" served, 0 wrong","ok"):tag("served "+r.served+", wrong "+r.served_wrong,r.served_wrong?"no":"mid")}
+   ${g.judged_through_panel_of?tag("guard passed "+r.served+" of "+r.rows+" answers, "+r.served_wrong+" of them wrong",r.served_wrong?"no":"mid"):r.served_wrong==0&&r.served>0?tag("SOLVED + VERIFIED · "+r.served+" served, 0 wrong","ok"):tag("served "+r.served+", wrong "+r.served_wrong,r.served_wrong?"no":"mid")}
    <table><tr><td>Tier 1 formal verifier refused</td><td class="n">${r.refused_by_formal}</td></tr><tr><td>Tier 2 Ward guard refused</td><td class="n">${r.refused_by_ward}</td></tr>
    <tr><td>right answers refused</td><td class="n">${r.refused_although_right}</td></tr><tr><td>wrong labels accepted (all ${r.wrong_label_sweep.pairs} tried)</td><td class="n">${r.wrong_label_sweep.accepted}</td></tr></table>
    <div class="note">Ward thresholds: ${g.guard.slots.map(s=>`<code>${esc(s.name)}</code> τ ${f(s.tau)} (calibration FAR ${f(s.calibration_far)}, FRR ${f(s.calibration_frr)})`).join("; ")}</div></div>`}}
