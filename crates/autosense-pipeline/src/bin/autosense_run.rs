@@ -421,7 +421,16 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
 fn describe_inputs(common: &Common) -> Result<Value> {
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::DesignTrain])?;
-    Ok(json!({ "rows": c.atoms.len(), "table_columns": 8, "graph_columns": 4, "word_fields": autosense_pipeline::search::word_fields(&c.atoms) }))
+    // A few whole Design-Train groups, so a proposer can see what stays fixed inside one.
+    let groups: Vec<Value> = (0..c.group_name.len())
+        .step_by((c.group_name.len() / 6).max(1))
+        .take(6)
+        .map(|g| {
+            let rows: Vec<usize> = (0..c.atoms.len()).filter(|i| c.group[*i] == g).take(4).collect();
+            json!({ "label": c.y[rows[0]], "records": rows.iter().map(|i| { let a = &c.atoms[*i]; json!({ "table": a.table.iter().map(|v| v.round() as i64).collect::<Vec<_>>(), "graph": a.graph, "text": a.text }) }).collect::<Vec<_>>() })
+        })
+        .collect();
+    Ok(json!({ "rows": c.atoms.len(), "table_columns": 8, "graph_columns": 4, "word_fields": autosense_pipeline::search::word_fields(&c.atoms), "group_samples": groups }))
 }
 
 fn import_llm(common: &Common, raw: &Path, out: &Path, generation: u32, model_sha256: &str, prompt_sha256: &str) -> Result<Value> {

@@ -66,7 +66,7 @@ def spec_name(v):
     return None
 
 
-def build_prompt(inputs, collisions, prior, n):
+def build_prompt(inputs, collisions, groups, prior, n):
     lines = ["Each record has three parts.",
              "table: 8 numbers, each an integer 0..5 plus small noise.",
              "graph: 4 integer counts, each 0..5.",
@@ -80,6 +80,11 @@ def build_prompt(inputs, collisions, prior, n):
     for c in collisions:
         lines.append(json.dumps({"label": c["y_a"], **c["shadows_a"]}))
         lines.append(json.dumps({"label": c["y_b"], **c["shadows_b"]}))
+    lines += ["", "Whole groups (table rounded). Inside a group some parts change from record to record, yet something computed",
+              "from two parts together stays the same:"]
+    for g in groups:
+        lines.append(f"group with label {g['label']}:")
+        lines += ["  " + json.dumps(r) for r in g["records"]]
     lines += ["", GRAMMAR, ""]
     if prior:
         lines.append("Earlier candidates and what the measurement said (do not repeat them; build on what worked):")
@@ -161,7 +166,7 @@ def main():
         per_call = 8
         with open(raw_path, "w") as raw:
             for call in range(args.budget // per_call):
-                prompt = build_prompt(inputs, rng.sample(packets, 5), prior[-40:], per_call)
+                prompt = build_prompt(inputs, rng.sample(packets, 3), rng.sample(inputs["group_samples"], 3), prior[-40:], per_call)
                 prompts.append(prompt)
                 text = chat(args.port, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
                             seed=args.seed + 100 * args.generation + call, temperature=args.temperature)
