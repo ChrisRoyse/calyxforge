@@ -15,9 +15,9 @@
 //! label can map to several values of a sense, and their mean is none of
 //! them.) A sense that reads only part of the label has the same exemplars
 //! for labels it cannot tell apart, so it can never reject those;
-//! `separable` records which label pairs a slot can speak to, judged by the
-//! class means, and calibration uses a slot's known-bad scores only from
-//! pairs it can.
+//! `separable` records which label pairs a slot can speak to (a record of
+//! one label rarely has a look-alike exemplar under the other), and
+//! calibration uses a slot's known-bad scores only from pairs it can.
 
 use crate::candidates::Source;
 use crate::cohort::Atom;
@@ -26,9 +26,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-/// Two labels are separable in a slot when their matched vectors have cosine
-/// below this.
+/// A record "finds a look-alike" under another label when one of that
+/// label's exemplars has cosine at least this with it.
 pub const SEPARABLE_COS: f64 = 0.99;
+/// A slot can tell label `a` from label `b` when fewer than this share of
+/// label-`a` records find a look-alike under `b`.
+pub const OVERLAP_MAX: f64 = 0.5;
 /// Table entries are an integer in 0..=5 plus noise of standard deviation 0.1.
 pub const TABLE_RANGE: (f64, f64) = (-1.0, 6.0);
 pub const GRAPH_MAX: u64 = 5;
@@ -136,22 +139,28 @@ impl SlotModel {
         let mut mean = vec![0.0; d];
         rows.iter().for_each(|i| reading.row(*i).iter().zip(&mut mean).for_each(|(v, m)| *m += v));
         mean.iter_mut().for_each(|m| *m /= rows.len().max(1) as f64);
-        let mut sums = vec![vec![0.0f64; d]; classes];
-        let mut counts = vec![0usize; classes];
-        for &i in rows {
-            counts[y[i]] += 1;
-            reading.row(i).iter().zip(&mean).zip(&mut sums[y[i]]).for_each(|((v, m), s)| *s += v - m);
-        }
-        let centroids: Vec<Vec<f32>> = (0..classes).map(|c| if counts[c] == 0 { vec![] } else { sums[c].iter().map(|s| (s / counts[c] as f64) as f32).collect() }).collect();
-        let separable = (0..classes)
-            .map(|a| (0..classes).map(|b| a != b && cosine(&centroids[a], &centroids[b]).is_some_and(|c| c < SEPARABLE_COS)).collect())
-            .collect();
-        let mut model = Self { name: name.into(), mean, exemplars: vec![Vec::new(); classes], separable };
+        let mut model = Self { name: name.into(), mean, exemplars: vec![Vec::new(); classes], separable: vec![vec![false; classes]; classes] };
         let mut seen = std::collections::HashSet::new();
-        for &i in rows {
-            let v = model.produced(reading.row(i));
+        let produced: Vec<Vec<f32>> = rows.iter().map(|i| model.produced(reading.row(*i))).collect();
+        for (v, &i) in produced.iter().zip(rows) {
             if seen.insert((y[i], v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())) {
-                model.exemplars[y[i]].push(v);
+                model.exemplars[y[i]].push(v.clone());
+            }
+        }
+        // overlap[a][b]: share of label-a records that find a look-alike among label b's exemplars.
+        let mut hits = vec![vec![0usize; classes]; classes];
+        let mut counts = vec![0usize; classes];
+        for (v, &i) in produced.iter().zip(rows) {
+            counts[y[i]] += 1;
+            for b in 0..classes {
+                if b != y[i] && model.exemplars[b].iter().any(|e| cosine(v, e).is_some_and(|c| c >= SEPARABLE_COS)) {
+                    hits[y[i]][b] += 1;
+                }
+            }
+        }
+        for a in 0..classes {
+            for b in 0..classes {
+                model.separable[a][b] = a != b && counts[a] > 0 && !model.exemplars[b].is_empty() && (hits[a][b] as f64) < OVERLAP_MAX * counts[a] as f64;
             }
         }
         model
