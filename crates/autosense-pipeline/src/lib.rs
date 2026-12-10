@@ -9,3 +9,4 @@ pub mod search;
 pub mod candidates;
 pub mod sleep;
 pub mod collisions;
+pub mod llm_import;

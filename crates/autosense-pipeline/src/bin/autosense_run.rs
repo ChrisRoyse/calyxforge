@@ -97,6 +97,28 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Describe what a proposer may be told about Design-Train: the input
+    /// schema and the word fields. No labels.
+    DescribeInputs {
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Import raw candidates written by the local model (one JSON object per
+    /// line) as frozen specs; rejects are logged with their reason.
+    ImportLlm {
+        #[command(flatten)]
+        common: Common,
+        #[arg(long)]
+        raw: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        generation: u32,
+        #[arg(long)]
+        model_sha256: String,
+        #[arg(long)]
+        prompt_sha256: String,
+    },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
         #[command(flatten)]
@@ -273,6 +295,49 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
         "certified_bits_before": before.certified_bits, "certified_bits_after": after.certified_bits, "eval_entropy_bits": after.eval_entropy_bits }))
 }
 
+fn describe_inputs(common: &Common) -> Result<Value> {
+    let store = Store::open_ro(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::DesignTrain])?;
+    Ok(json!({ "rows": c.atoms.len(), "table_columns": 8, "graph_columns": 4, "word_fields": autosense_pipeline::search::word_fields(&c.atoms) }))
+}
+
+fn import_llm(common: &Common, raw: &Path, out: &Path, generation: u32, model_sha256: &str, prompt_sha256: &str) -> Result<Value> {
+    let store = Store::open_rw(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::DesignTrain])?;
+    let fields = autosense_pipeline::search::word_fields(&c.atoms);
+    let ctx = autosense_pipeline::llm_import::Ctx { atoms: &c.atoms, group: &c.group, fields: &fields };
+    std::fs::create_dir_all(out).map_err(io)?;
+    let ledger = Ledger::new(&store);
+    let (mut accepted, mut rejected, mut duplicates) = (Vec::new(), Vec::new(), 0usize);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut batch = store.batch();
+    for (n, line) in std::fs::read_to_string(raw).map_err(io)?.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parsed: std::result::Result<Value, String> = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"));
+        match parsed.and_then(|v| autosense_pipeline::llm_import::import(&v, "local-llm", &ctx)) {
+            Ok(spec) => {
+                // Two texts for one function are one candidate.
+                if !seen.insert(spec.values(&c.atoms)) {
+                    duplicates += 1;
+                    continue;
+                }
+                let sha = spec.sha256();
+                let body = json!({ "arm": "local-llm", "generation": generation, "model_sha256": model_sha256, "prompt_sha256": prompt_sha256, "show": spec.expr.show(), "source": Source::Dsl { spec } });
+                let bytes = serde_json::to_vec_pretty(&body).map_err(io)?;
+                std::fs::write(out.join(format!("{sha}.json")), &bytes).map_err(io)?;
+                batch.put(Cf::Proposals, format!("{}\x1f{sha}", common.dataset).as_bytes(), &bytes)?;
+                accepted.push(json!({ "sha256": sha, "show": body["show"] }));
+            }
+            Err(reason) => rejected.push(json!({ "line": n + 1, "code": "ERR_SYNTAX_OR_SANDBOX", "status": "COMPILE_REJECTED", "reason": reason, "raw": line.chars().take(300).collect::<String>() })),
+        }
+    }
+    batch.commit()?;
+    ledger.append(EntryKind::Note, "import-llm", json!({ "generation": generation, "model_sha256": model_sha256, "prompt_sha256": prompt_sha256, "accepted": accepted, "rejected": rejected, "duplicates": duplicates }))?;
+    Ok(json!({ "status": "imported", "generation": generation, "accepted": accepted, "rejected": rejected, "duplicates": duplicates }))
+}
+
 fn mine_collisions(common: &Common, panel: &Path, split: &str, keep: usize, out: &Path) -> Result<Value> {
     let store = Store::open_rw(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::parse(split)?])?;
@@ -365,6 +430,8 @@ fn main() -> ExitCode {
         Cmd::BaselineVerdict { common, proposals, report } => baseline_verdict(&common, &proposals, &report),
         Cmd::MeasureKernel { common, panel, recall_gate, knn, top_k, report } => measure_kernel(&common, &panel, recall_gate, knn, top_k, &report),
         Cmd::MineCollisions { common, panel, split, keep, out } => mine_collisions(&common, &panel, &split, keep, &out),
+        Cmd::DescribeInputs { common } => describe_inputs(&common),
+        Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {
