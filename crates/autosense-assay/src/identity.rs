@@ -39,11 +39,15 @@ fn unit_rows(m: &Mat) -> Mat {
 }
 
 /// Query-by-item similarity: the largest cosine between the query's reading
-/// and any key reading of the item, standardised within each query row. Query
-/// and key rows must come from disjoint atoms: when the same atoms serve as
-/// both, `own_key[i]` names the key row that is query `i` itself and that row
-/// is skipped for that query (leave-one-out).
-pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize, own_key: Option<&[usize]>) -> Mat {
+/// and any key reading of the item, standardised within each query row.
+///
+/// Query and key rows must come from disjoint atoms. When the same atoms serve
+/// as both (leave-one-out), `skip = (query_pos, key_pos)` gives each row's
+/// position within its item, and a query at position `p` ignores the key at
+/// position `p` of EVERY item, its own included. Dropping only the query's own
+/// row would leave the true item as the one item short of a key, which a
+/// fitted weight can read as identity with no information in the reading.
+pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize, skip: Option<(&[usize], &[usize])>) -> Mat {
     assert_eq!(query.cols, key.cols, "query and key readings differ in width");
     assert_eq!(key.rows, key_item.len());
     let mut seen = vec![false; n_items];
@@ -55,7 +59,7 @@ pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize, ow
         let qi = q.row(i);
         let o = out.row_mut(i);
         for (r, item) in key_item.iter().enumerate() {
-            if own_key.is_some_and(|o| o[i] == r) {
+            if skip.is_some_and(|(qp, kp)| qp[i] == kp[r]) {
                 continue;
             }
             let s: f64 = qi.iter().zip(k.row(r)).map(|(a, b)| a * b).sum();
@@ -63,6 +67,9 @@ pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize, ow
                 o[*item] = s;
             }
         }
+        // An item whose only key was skipped cannot match; it reads the row minimum.
+        let floor = o.iter().copied().filter(|v| v.is_finite()).fold(f64::INFINITY, f64::min);
+        o.iter_mut().filter(|v| !v.is_finite()).for_each(|v| *v = if floor.is_finite() { floor } else { 0.0 });
         let mean = o.iter().sum::<f64>() / n_items as f64;
         let sd = (o.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n_items as f64).sqrt();
         // A row that cannot tell items apart reads zero for every item.

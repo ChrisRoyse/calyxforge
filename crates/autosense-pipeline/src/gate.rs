@@ -13,7 +13,8 @@
 //!
 //! Known-zero controls are functions of the conditioning set `C = panel + the
 //! candidate`, so their true gain over `C` is exactly zero (Proposition 5):
-//! copy, negation, doubling, rotation, `sin(3a)`; plus independent noise.
+//! copy, negation, doubling, rotation, `sin(3a)`; plus independent Gaussian
+//! noise and an independent per-row categorical.
 
 use crate::anchors::{IdentitySide, Outcome, identity_gain};
 use autosense::contract::DELTA_BITS;
@@ -23,6 +24,7 @@ use autosense_assay::identity::Identity;
 use autosense_assay::mat::Mat;
 use autosense_assay::stack::Reading;
 use autosense_assay::synth::normal;
+use rand::Rng;
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use rand_chacha::ChaCha8Rng;
@@ -151,6 +153,11 @@ pub fn known_zero_blocks(a: &Mat, b: Option<&Mat>, seed: u64) -> Vec<(String, Ma
         out.push(("known_zero:rotation45".to_string(), m));
     }
     out.push(("known_zero:noise".to_string(), gaussian(a.rows, a.cols.max(1), seed)));
+    // A per-row categorical with nothing in it. Exact matches between rows are
+    // what a similarity reading keys on, and Gaussian noise never has any.
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xD15C);
+    let levels: Vec<usize> = (0..a.rows).map(|_| rng.random_range(0..6)).collect();
+    out.push(("known_zero:discrete_noise".to_string(), Mat::one_hot(&levels, 6)));
     out
 }
 

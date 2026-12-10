@@ -93,15 +93,16 @@ pub struct IdentitySide {
     pub key_item: Vec<usize>,
     pub query_rows: Vec<usize>,
     pub query_item: Vec<usize>,
-    /// Leave-one-out sides only: the key row that is each query itself.
-    pub own_key: Option<Vec<usize>>,
+    /// Leave-one-out sides only: each row's position within its item. A query
+    /// ignores the key at its own position in every item.
+    pub pos: Option<Vec<usize>>,
 }
 
 impl IdentitySide {
     pub fn new(rows: &[usize], group: &[usize]) -> Self {
         let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         rows.iter().for_each(|r| by.entry(group[*r]).or_default().push(*r));
-        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], own_key: None };
+        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], pos: None };
         for (item, (_, members)) in by.into_iter().enumerate() {
             assert!(members.len() >= 2, "an item needs a key row and a query row");
             let half = members.len() / 2;
@@ -118,29 +119,33 @@ impl IdentitySide {
         s
     }
 
-    /// Every row is a query; its keys are the other rows of its group and all
-    /// rows of every other group. Twice the queries of [`IdentitySide::new`].
+    /// Every row is a query. A query at position `p` of its group is compared
+    /// with every group's rows except the one at position `p`, so the true
+    /// group is treated exactly like the others. Twice the queries of
+    /// [`IdentitySide::new`].
     pub fn leave_one_out(rows: &[usize], group: &[usize]) -> Self {
         let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         rows.iter().for_each(|r| by.entry(group[*r]).or_default().push(*r));
-        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], own_key: None };
+        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], pos: None };
+        let mut pos = Vec::new();
         for (item, (_, members)) in by.into_iter().enumerate() {
             assert!(members.len() >= 2, "an item needs at least two rows");
-            for r in members {
+            for (p, r) in members.into_iter().enumerate() {
                 s.key_rows.push(r);
                 s.key_item.push(item);
+                pos.push(p);
             }
         }
         s.query_rows = s.key_rows.clone();
         s.query_item = s.key_item.clone();
-        s.own_key = Some((0..s.key_rows.len()).collect());
+        s.pos = Some(pos);
         s
     }
 
     pub fn problem(&self, instruments: &[&Mat]) -> Identity {
         let sims = instruments
             .iter()
-            .map(|x| identity::similarity(&x.gather(&self.query_rows), &x.gather(&self.key_rows), &self.key_item, self.n_items, self.own_key.as_deref()))
+            .map(|x| identity::similarity(&x.gather(&self.query_rows), &x.gather(&self.key_rows), &self.key_item, self.n_items, self.pos.as_deref().map(|p| (p, p))))
             .collect();
         Identity { n_items: self.n_items, query_item: self.query_item.clone(), sims }
     }
