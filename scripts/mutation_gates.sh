@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Plants one fault at a time in the runtime gate, the Ward wrapper and the
+# oracle audit, and expects the named tests to FAIL. A fault the tests do not
+# notice is printed as SURVIVED. Files are restored by git. Builds into
+# target-mut so no binary a run is using is ever replaced by a faulty one.
+set -uo pipefail
+G=crates/autosense-pipeline/src/runtime_gate.rs; O=crates/autosense/src/oracle.rs; W=crates/autosense-ward/src/lib.rs
+run() { # file, sed expression, cargo test arguments...
+  local f=$1 expr=$2; shift 2
+  sed -i "$expr" "$f"
+  if git diff --quiet -- "$f"; then echo "NOT_APPLIED  $f  $expr"; return; fi
+  if cargo test -q --target-dir target-mut "$@" >/dev/null 2>&1; then echo "SURVIVED     $f  $expr"; else echo "killed       $f  $expr"; fi
+  git checkout -q -- "$f"
+}
+# Sanity: with no fault planted every suite must pass, or "killed" means nothing.
+for t in "-p autosense-pipeline --test runtime_gate" "-p autosense --lib oracle" "-p autosense-ward"; do
+  cargo test -q --target-dir target-mut $t >/dev/null 2>&1 && echo "clean pass   $t" || { echo "CLEAN RUN FAILS: $t"; exit 1; }
+done
+T=(-p autosense-pipeline --test runtime_gate)
+run $G 's/h.update((a.text.len() as u64).to_le_bytes());//' "${T[@]}"
+run $G 's/\*\*v > TABLE_RANGE.1/false/' "${T[@]}"
+run $G 's/find(|(_, v)| \*\*v > GRAPH_MAX)/find(|(_, _v)| false)/' "${T[@]}"
+run $G 's/if atom.text.trim().is_empty() {/if false {/' "${T[@]}"
+run $G 's/Some(l) if l < self.classes => {}/Some(l) if l <= self.classes => {}/' "${T[@]}"
+run $G 's/Some(want) if \*want != content_address(atom) =>/Some(_want) if false =>/' "${T[@]}"
+run $G 's/None => return Err(FormalRefusal::NotInCorpus(atom.id.clone())),/None => {}/' "${T[@]}"
+run $G 's/(hits\[a\]\[b\] as f64) < OVERLAP_MAX/(hits[a][b] as f64) >= OVERLAP_MAX/' "${T[@]}"
+run $G 's/pub const SEPARABLE_COS: f64 = 0.99;/pub const SEPARABLE_COS: f64 = -1.0;/' "${T[@]}"
+run $G 's/pub const SEPARABLE_COS: f64 = 0.99;/pub const SEPARABLE_COS: f64 = 1.5;/' "${T[@]}"
+run $G 's/model.separable\[a\]\[b\] = a != b \&\& counts/model.separable[a][b] = counts/' "${T[@]}"
+run $G 's/a != b \&\& !slots.iter().any(/a != b \&\& slots.iter().any(/' "${T[@]}"
+run $G 's/and_then(|e| e.iter().max_by(/and_then(|e| e.iter().min_by(/' "${T[@]}"
+T=(-p autosense --lib oracle)
+run $O 's/runs.len() >= repeats \&\& sigs.len() == 1 \&\&/runs.len() >= repeats \&\&/' "${T[@]}"
+run $O 's/} else if mutation_check \&\& caught != Some(true) {/} else if false {/' "${T[@]}"
+run $O 's/} else if mine.len() < repeats || /} else if /' "${T[@]}"
+run $O 's/} else if sig_counts.len() != 1 {/} else if false {/' "${T[@]}"
+run $O 's/    if image_id.is_empty() {/    if false {/' "${T[@]}"
+run $O 's/let reason = if !base_valid {/let reason = if false {/' "${T[@]}"
+run $O 's/Some(0) | Some(5)/Some(0)/' "${T[@]}"
+T=(-p autosense-ward)
+run $W 's/.unwrap_or(0.0).clamp(-1.0, 1.0)/.unwrap_or(0.0)/' "${T[@]}"
+run $W 's/pub const TARGET_FAR: f32 = 0.03;/pub const TARGET_FAR: f32 = 0.9;/' "${T[@]}"
+run $W 's/    if scores.is_empty() {/    if false {/' "${T[@]}"
+run $W 's/guard(profile, \&map(produced), \&map(matched), true)/guard(profile, \&map(matched.clone()), \&map(matched), true)/' "${T[@]}"
