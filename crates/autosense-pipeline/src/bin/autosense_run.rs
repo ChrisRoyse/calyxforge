@@ -66,6 +66,23 @@ enum Cmd {
         #[arg(long)]
         report: PathBuf,
     },
+    /// Module 5: kernel fraction of the design corpus at the recall gate, for
+    /// a frozen panel file or a directory of instruments. Spends no shot.
+    MeasureKernel {
+        #[command(flatten)]
+        common: Common,
+        /// A panel file written by assay-sleep, or a directory of proposals.
+        #[arg(long)]
+        panel: PathBuf,
+        #[arg(long, default_value_t = 0.95)]
+        recall_gate: f64,
+        #[arg(long, default_value_t = 8)]
+        knn: usize,
+        #[arg(long, default_value_t = 10)]
+        top_k: usize,
+        #[arg(long)]
+        report: PathBuf,
+    },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
         #[command(flatten)]
@@ -272,11 +289,49 @@ fn baseline_verdict(common: &Common, proposals: &Path, report_path: &Path) -> Re
         "eval_entropy_bits": joint.eval_entropy_bits, "certified_bits": joint.certified_bits, "report": report_path }))
 }
 
+#[cfg(not(feature = "kernel"))]
+fn measure_kernel(_: &Common, _: &Path, _: f64, _: usize, _: usize, _: &Path) -> Result<Value> {
+    Err(Refusal::new(Code::ErrValidation, "this binary was built without the kernel feature", "build with --features kernel"))
+}
+
+#[cfg(feature = "kernel")]
+fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, top_k: usize, report_path: &Path) -> Result<Value> {
+    if recall_gate < autosense::contract::KERNEL_RECALL_GATE {
+        return Err(Refusal::new(Code::ErrValidation, format!("recall gate {recall_gate} is below the contract's {}", autosense::contract::KERNEL_RECALL_GATE), "the gate is a constant"));
+    }
+    let store = Store::open_rw(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
+    let (sources, base): (Vec<Source>, &Path) = if panel.is_dir() {
+        (load_sources(panel)?, panel)
+    } else {
+        (serde_json::from_value(read_json(panel)?["panel"].clone()).map_err(io)?, panel.parent().unwrap_or(Path::new(".")))
+    };
+    let cands = readings(&sources, &c, base)?;
+    // One vector per atom: every instrument's reading scaled to unit norm, side by side.
+    let vector = |i: usize| -> Vec<f32> {
+        cands.iter().flat_map(|k| {
+            let r = k.reading.row(i);
+            let n = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+            r.iter().map(move |v| if n > 0.0 { (v / n) as f32 } else { 0.0 }).collect::<Vec<_>>()
+        }).collect()
+    };
+    let rows = |splits: &[Split]| -> Vec<(String, Vec<f32>)> { splits.iter().flat_map(|s| c.rows(*s)).map(|i| (c.atoms[i].id.clone(), vector(i))).collect() };
+    let corpus = rows(&[Split::DesignTrain, Split::DesignSelect]);
+    let queries = rows(&[Split::EvalCertify]);
+    let report = autosense_kernel::measure(&corpus, &queries, knn, top_k, recall_gate).map_err(|e| Refusal::new(Code::ErrValidation, e, "inspect the panel readings"))?;
+    let body = json!({ "status": "kernel", "dataset": common.dataset, "panel": sources.iter().map(Source::name).collect::<Vec<_>>(), "panel_sha256": sources.iter().map(Source::sha256).collect::<Vec<_>>(), "kernel": report });
+    std::fs::write(report_path, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
+    Ledger::new(&store).append(EntryKind::Note, "measure-kernel", body.clone())?;
+    Ok(json!({ "status": "kernel", "instruments": sources.len(), "corpus_rows": report.corpus_rows, "queries": report.queries, "kernel_fraction_at_gate": report.kernel_fraction_at_gate,
+        "points": report.points.iter().map(|p| json!([p.fraction, p.tie_aware_recall, p.calyx_id_overlap_recall])).collect::<Vec<_>>() }))
+}
+
 fn main() -> ExitCode {
     let out = match Cli::parse().cmd {
         Cmd::ProposeWake { common, arm, budget, out, split } => propose_wake(&common, &arm, budget, &out, &split),
         Cmd::Probe { common, proposal } => probe(&common, &proposal),
         Cmd::BaselineVerdict { common, proposals, report } => baseline_verdict(&common, &proposals, &report),
+        Cmd::MeasureKernel { common, panel, recall_gate, knn, top_k, report } => measure_kernel(&common, &panel, recall_gate, knn, top_k, &report),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {
