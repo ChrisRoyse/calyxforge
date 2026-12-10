@@ -1,0 +1,15 @@
+[package]
+name = "autosense-pipeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+autosense = { path = "../autosense" }
+autosense-assay = { path = "../autosense-assay" }
+autosense-shadowbox = { path = "../autosense-shadowbox" }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
