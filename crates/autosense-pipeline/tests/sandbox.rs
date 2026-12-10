@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 fn cohort() -> Cohort {
     let atoms = (0..3).map(|i| Atom { id: format!("a{i}"), table: [i as f64; 8], text: "x".into(), graph: [0; 4] }).collect();
-    Cohort { atoms, y: vec![0, 1, 0], group: vec![0, 1, 2], group_name: vec!["g0".into(), "g1".into(), "g2".into()], split: vec![Split::DesignTrain; 3] }
+    Cohort { atoms, y: vec![0, 1, 0], item: vec![0, 1, 2], group: vec![0, 1, 2], group_name: vec!["g0".into(), "g1".into(), "g2".into()], split: vec![Split::DesignTrain; 3] }
 }
 
 fn embedding(dir: &std::path::Path, values: &[f32], determinism: [&str; 2], lie_about_hash: bool) -> Source {
