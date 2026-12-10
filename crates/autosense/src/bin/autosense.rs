@@ -149,11 +149,12 @@ fn run(cli: Cli) -> Result<Value> {
             // An atom that names an oracle is sealed only with a valid audit on record.
             let declared = std::fs::read_to_string(&atoms).unwrap_or_default().lines().any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["oracle"].is_string()));
             let atoms = read_atoms(&atoms)?;
-            let (manifest, assignment) = seal(&dataset, &seed, &atoms)?;
             let store = Store::open_rw(&store)?;
+            // Before anything else: an anchor from a bad oracle is refused whatever the cohort's size.
             if declared {
                 autosense::oracle::require_valid(&store, &dataset, &atoms.iter().map(|a| a.id.clone()).collect::<Vec<_>>())?;
             }
+            let (manifest, assignment) = seal(&dataset, &seed, &atoms)?;
             persist_seal(&store, &manifest, &assignment)?;
             Ok(json!({ "status": "sealed", "manifest": manifest }))
         }
