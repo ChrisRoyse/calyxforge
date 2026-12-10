@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# ME-JEPA-Code.v2, stage by stage. Usage: scripts/code_run.sh <stage> [args]
+#   cohort    audit the raw oracle record, build the cohort from valid atoms, seal it
+#   truth     planted-control truths (label prior from Design-Train; identity alternatives from Eval-Certify item counts)
+#   senses    compute the baseline sensors and the static and execution senses
+#   baseline  frozen-panel verdict (Arm 2) and collision mining
+#   sleep A   assay the instruments in run/senses_A into panel arm3a
+#   trackc G  G generations of the local-model proposer into panel arm3b
+set -euo pipefail
+D=mejepa-code.v2; DATA=var/data/$D; RAW=$DATA/raw; STORE=var/store/$D; RUN=var/run/$D; IMAGE=autosense-code-oracle:v2
+BIN=target/release; C=(--store "$STORE" --data "$DATA" --dataset "$D")
+MODEL=var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf; MODEL_SHA=509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c
+SERVER=/home/croyse/astrolabe-dlm/qwen4/build/bin/llama-server
+export HF_HOME=$PWD/var/hf HF_HUB_OFFLINE=1
+mkdir -p "$RUN"
+case "$1" in
+cohort)
+  $BIN/autosense audit-oracle --store "$STORE" --dataset "$D" --runs "$RAW" --docker-repeats 3 --mutation-check --out "$RUN/oracle_audits.jsonl" | tee "$RUN/oracle_audit.json"; echo
+  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D"; echo
+  $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "$D-seal-20261210" | cut -c1-900; echo
+  ;;
+truth)
+  python3 - "$STORE" "$DATA" "$D" > "$RUN/planted_truth.json" <<'PY'
+import collections, json, subprocess, sys
+store, data, ds = sys.argv[1:4]
+ids = lambda role, split: set(json.loads(subprocess.check_output(["target/release/autosense", "read-split", "--store", store, "--dataset", ds, "--role", role, "--split", split]))["ids"])
+train, ev = ids("proposer", "design-train"), ids("certifier", "eval-certify")
+group = {a["id"]: a["group"] for a in map(json.loads, open(data + "/atoms.jsonl"))}
+prior, items = collections.Counter(), collections.Counter()
+for a in map(json.loads, open(data + "/anchors.jsonl")):
+    if a["id"] in train:
+        prior[a["y"]] += 1
+    if a["id"] in ev:
+        items[(group[a["id"]], a["item"])] += 1
+k = max(prior) + 1
+n_items = sum(1 for v in items.values() if v >= 2)
+run = lambda *a: json.loads(subprocess.check_output(["python3", "scripts/planted_truth.py", *a]))
+out = {"outcome": run("--prior", ",".join(str(prior[c] + 1) for c in range(k)), "200000"), "identity": run(str(n_items), "20000")}
+out["outcome"]["note"] = "label prior taken from Design-Train counts (add-one)"
+print(json.dumps(out))
+PY
+  cut -c1-600 "$RUN/planted_truth.json"; echo
+  ;;
+senses)
+  source .venv/bin/activate
+  python code/make_senses.py --data "$DATA" --image $IMAGE --out "$RUN/syntax" --family syntax
+  python code/make_senses.py --data "$DATA" --image $IMAGE --out "$RUN/senses_a" --family static
+  python code/make_senses.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$RUN/senses_a" --family exec --workers 20
+  ;;
+baseline)
+  $BIN/autosense-run baseline-verdict "${C[@]}" --proposals "$RUN/syntax" --report "$RUN/baseline_report.json" | cut -c1-1500; echo
+  $BIN/autosense-run mine-collisions "${C[@]}" --panel "$RUN/syntax" --out "$RUN/collisions.json" | cut -c1-400; echo
+  ;;
+sleep)
+  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "$RUN/panel/arm3a.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3a_$2.json"; echo
+  ;;
+trackc)
+  source .venv/bin/activate
+  for g in $(seq "${3:-0}" $(($2 - 1))); do
+    prior=(); props=()
+    for p in $(seq 0 $((g - 1))); do prior+=("$RUN/sleep_arm3b_g$p.json"); props+=("$RUN/llm/gen_$p/proposals"); done
+    extra=(); [ ${#prior[@]} -gt 0 ] && extra=(--prior "${prior[@]}" --prior-proposals "${props[@]}")
+    python code/wake_code.py "${C[@]}" --image $IMAGE --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --generation "$g" --out "$RUN/llm/gen_$g" "${extra[@]}" | tee "$RUN/wake_arm3b_g$g.json" | cut -c1-700; echo
+    $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" | cut -c1-500; echo
+  done
+  ;;
+*) sed -n '2,9p' "$0"; exit 2 ;;
+esac

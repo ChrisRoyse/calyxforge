@@ -330,6 +330,17 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
     if let Some(dir) = panel_path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
+    // A newly admitted instrument's reading files move in beside the panel, so the panel loads on its own.
+    for i in &admitted {
+        if let Source::Embedding { file, ids_file, .. } = &cands[*i].source {
+            for f in [file, ids_file] {
+                let (from, to) = (proposals.join(f), panel_base.join(f));
+                if from != to && !to.exists() {
+                    std::fs::copy(&from, &to).map_err(io)?;
+                }
+            }
+        }
+    }
     let panel_json = json!({ "dataset": common.dataset, "panel": panel_sources, "sha256": panel_sources.iter().map(Source::sha256).collect::<Vec<_>>(), "counts": counts });
     std::fs::write(panel_path, serde_json::to_vec_pretty(&panel_json).map_err(io)?).map_err(io)?;
     ledger.append(EntryKind::Note, "panel-frozen", json!({ "panel": panel_json["sha256"], "counts": counts, "sufficiency_before": before, "sufficiency_after": after, "eval_shots_used": ledger.eval_shots_used()? }))?;
