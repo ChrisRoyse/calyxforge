@@ -25,9 +25,11 @@ fn text(e: WardError) -> String {
 }
 
 /// The cosine Ward's guard computes, with the guard's own fallback for a
-/// pair it cannot score.
+/// pair it cannot score. Calyx's calibration accepts scores in [-1, 1] only,
+/// and `dense_cosine` of two identical f32 vectors can come out one ulp
+/// above 1, so the value is clamped to that range.
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    dense_cosine(a, b).unwrap_or(0.0)
+    dense_cosine(a, b).unwrap_or(0.0).clamp(-1.0, 1.0)
 }
 
 /// Slots whose bits about the label reach Calyx's load-bearing threshold.
@@ -115,6 +117,18 @@ mod tests {
         let (_, _, far, frr) = slot_table(&p)[0];
         assert_eq!(far, 0.0);
         assert_eq!(frr, 1.0);
+    }
+
+    #[test]
+    fn a_cosine_one_ulp_above_one_is_still_a_valid_calibration_score() {
+        // Found on a rehearsal cohort: these two identical vectors give 1.0000001 from Calyx's dense_cosine.
+        let v = vec![0.6593f32, -0.1741, -0.1634, -0.3218, 0.0, 0.0];
+        let hot: Vec<Vec<f32>> = (0..400).map(|i| (0..6).map(|j| v[j] * (1.0 + i as f32 * 1e-3)).collect()).collect();
+        assert!(hot.iter().all(|x| (-1.0..=1.0).contains(&cosine(x, x))));
+        let raw_above = hot.iter().filter(|x| calyx_core::dense_cosine(x, x).unwrap() > 1.0).count();
+        println!("{raw_above} of 400 self-cosines exceed 1.0 before clamping");
+        let s = SlotScores { slot: 0, good: hot.iter().map(|x| cosine(x, x)).collect(), bad: vec![-0.3; 200] };
+        assert!(calibrate_profile(ID, "t", 1, vec![s], 0).is_ok());
     }
 
     #[test]
