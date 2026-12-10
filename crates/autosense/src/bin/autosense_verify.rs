@@ -33,6 +33,11 @@ enum Cmd {
         #[arg(long)]
         store: PathBuf,
     },
+    /// Print every ledger entry, oldest first, after verifying the chain.
+    Ledger {
+        #[arg(long)]
+        store: PathBuf,
+    },
     /// Recompute a dataset's seal from its atoms and compare.
     VerifySeal {
         #[arg(long)]
@@ -73,6 +78,12 @@ fn run(cli: Cli) -> Result<Value> {
                 "head": head,
                 "eval_shots_used": ledger.eval_shots_used()?,
             }))
+        }
+        Cmd::Ledger { store } => {
+            let store = Store::open_ro(&store)?;
+            let ledger = autosense::Ledger::new(&store);
+            ledger.verify_chain()?;
+            Ok(json!({ "status": "unbroken", "entries": ledger.entries()? }))
         }
         Cmd::VerifySeal { store, dataset, atoms } => {
             let text = std::fs::read_to_string(&atoms).map_err(|e| {
