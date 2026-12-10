@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$1; dataset=$2
 bin=target/release
-n=$($bin/autosense-verify verify-seal --store "$root/store" --dataset "$dataset" --atoms "$root/data/atoms.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["manifest"]["splits"]["eval-certify"]["n_groups"])')
+n=$($bin/autosense-verify verify-seal --store "$root/store" --dataset "$dataset" --atoms "$root/data/atoms.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["splits"]["eval-certify"]["n_groups"])')
 mkdir -p "$root/run"
 if [ ! -f "$root/run/planted_truth.json" ]; then
   python3 - "$n" > "$root/run/planted_truth.json" <<PY
