@@ -23,6 +23,9 @@ pub struct Identity {
     pub n_items: usize,
     /// True item of each query.
     pub query_item: Vec<usize>,
+    /// Bootstrap cluster of each query: its lineage group. Equal to
+    /// `query_item` when items are the lineage groups themselves.
+    pub query_cluster: Vec<usize>,
     /// Per instrument: queries by items, standardised within each row.
     pub sims: Vec<Mat>,
 }

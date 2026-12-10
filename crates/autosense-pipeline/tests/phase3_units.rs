@@ -23,7 +23,7 @@ fn world(seed: u64, trajectories: usize) -> (Cohort, Vec<[u64; 5]>) {
     gid.iter().for_each(|(k, v)| group_name[*v] = k.clone());
     let k = truths.iter().map(|t| { let mut a = [0u64; 5]; (0..5).for_each(|j| a[j] = t.k[j] as u64); a }).collect();
     let n = atoms.len();
-    (Cohort { atoms, y: truths.iter().map(|t| t.y as usize).collect(), group, group_name, split: vec![Split::DesignTrain; n] }, k)
+    (Cohort { atoms, y: truths.iter().map(|t| t.y as usize).collect(), item: group.clone(), group, group_name, split: vec![Split::DesignTrain; n] }, k)
 }
 
 fn bijective(a: &[usize], b: &[usize]) -> bool {

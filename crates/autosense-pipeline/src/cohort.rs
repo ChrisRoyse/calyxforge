@@ -32,6 +32,9 @@ struct AnchorRow {
     source: String,
     #[serde(default = "nan")]
     confidence: f64,
+    /// What the identity anchor retrieves, when it is finer than the lineage group.
+    #[serde(default)]
+    item: Option<String>,
 }
 
 fn nan() -> f64 {
@@ -50,6 +53,9 @@ pub struct Cohort {
     /// Dense lineage-group index per row.
     pub group: Vec<usize>,
     pub group_name: Vec<String>,
+    /// Dense identity-item index per row; the lineage group unless the
+    /// anchors name an `item`.
+    pub item: Vec<usize>,
     pub split: Vec<Split>,
 }
 
@@ -66,7 +72,7 @@ fn lines<T: for<'de> Deserialize<'de>>(path: &Path, mut each: impl FnMut(T) -> R
 }
 
 fn assemble(data: &Path, of: &HashMap<String, Split>) -> Result<Cohort> {
-    let mut c = Cohort { atoms: vec![], y: vec![], group: vec![], group_name: vec![], split: vec![] };
+    let mut c = Cohort { atoms: vec![], y: vec![], group: vec![], group_name: vec![], item: vec![], split: vec![] };
     let mut row: HashMap<String, usize> = HashMap::new();
     let mut gid: BTreeMap<String, usize> = BTreeMap::new();
     lines(&data.join("atoms.jsonl"), |a: AtomRow| {
@@ -90,6 +96,7 @@ fn assemble(data: &Path, of: &HashMap<String, Split>) -> Result<Cohort> {
         Ok(())
     })?;
     let mut y: Vec<Option<usize>> = vec![None; row.len()];
+    let mut items: Vec<Option<String>> = vec![None; row.len()];
     lines(&data.join("anchors.jsonl"), |a: AnchorRow| {
         if let Some(i) = row.get(&a.id) {
             if a.source.trim().is_empty() || !a.confidence.is_finite() {
@@ -100,12 +107,27 @@ fn assemble(data: &Path, of: &HashMap<String, Split>) -> Result<Cohort> {
                 ));
             }
             y[*i] = Some(a.y);
+            items[*i] = a.item;
         }
         Ok(())
     })?;
     let missing = || Refusal::new(Code::ErrValidation, "an atom of a sealed split has no shadow or no anchor", "regenerate the cohort");
     c.atoms = atoms.into_iter().collect::<Option<Vec<_>>>().ok_or_else(missing)?;
     c.y = y.into_iter().collect::<Option<Vec<_>>>().ok_or_else(missing)?;
+    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+    c.item = (0..c.y.len())
+        .map(|i| match &items[i] {
+            // An item never spans lineage groups: it is keyed inside its group.
+            Some(name) => {
+                let next = ids.len();
+                *ids.entry(format!("{}\x1f{name}", c.group[i])).or_insert(next)
+            }
+            None => {
+                let next = ids.len();
+                *ids.entry(format!("{}\x1f", c.group[i])).or_insert(next)
+            }
+        })
+        .collect();
     if c.atoms.len() != of.len() {
         return Err(Refusal::new(Code::ErrSealMismatch, "cohort files do not contain every sealed atom", "restore the cohort the seal was taken over"));
     }

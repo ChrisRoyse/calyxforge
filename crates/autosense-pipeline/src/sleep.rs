@@ -47,7 +47,7 @@ pub fn screen(c: &Cohort, seated: &[Cand], cands: &[Cand]) -> Result<Vec<ScreenR
     let all: Vec<&Cand> = seated.iter().chain(cands).collect();
     let readings: Vec<Vec<Reading>> = all.par_iter().map(|k| prob.read(&k.reading)).collect();
     let mats: Vec<&Mat> = all.iter().map(|k| &k.reading).collect();
-    let (fit, eval) = (IdentitySide::leave_one_out(&dt, &c.group).problem(&mats), IdentitySide::leave_one_out(&ds, &c.group).problem(&mats));
+    let (fit, eval) = (IdentitySide::leave_one_out(&dt, &c.item).clustered(&c.group).problem(&mats), IdentitySide::leave_one_out(&ds, &c.item).clustered(&c.group).problem(&mats));
 
     let mut selected: Vec<usize> = (0..seated.len()).collect();
     let mut rows: Vec<ScreenRow> = cands
@@ -143,7 +143,7 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
     let (dt, ds, ec) = (c.rows(Split::DesignTrain), c.rows(Split::DesignSelect), c.rows(Split::EvalCertify));
     let train: Vec<usize> = dt.iter().chain(&ds).copied().collect();
     let prob = Outcome::new(classes(&c.y), &c.y, &c.group, train, ec.clone(), StackOpts::default());
-    let (fit, eval) = (IdentitySide::leave_one_out(&ds, &c.group), IdentitySide::leave_one_out(&ec, &c.group));
+    let (fit, eval) = (IdentitySide::leave_one_out(&ds, &c.item).clustered(&c.group), IdentitySide::leave_one_out(&ec, &c.item).clustered(&c.group));
     if eval.n_items != truths.identity_alternatives {
         return Err(Refusal::new(
             Code::ErrValidation,
@@ -221,9 +221,9 @@ pub fn sufficiency(c: &Cohort, panel: &[&Cand], train_splits: &[Split], fit_spli
         prob.log_loss(&joint)?
     };
     let mats: Vec<&Mat> = panel.iter().map(|k| &k.reading).collect();
-    let (fit, eval) = (IdentitySide::leave_one_out(&c.rows(fit_split), &c.group).problem(&mats), IdentitySide::leave_one_out(&ev, &c.group).problem(&mats));
+    let (fit, eval) = (IdentitySide::leave_one_out(&c.rows(fit_split), &c.item).clustered(&c.group).problem(&mats), IdentitySide::leave_one_out(&ev, &c.item).clustered(&c.group).problem(&mats));
     let which: Vec<usize> = (0..mats.len()).collect();
-    let id = interval(&identity::panel_rows(&fit, &eval, &which), &eval.query_item)?;
+    let id = interval(&identity::panel_rows(&fit, &eval, &which), &eval.query_cluster)?;
     Ok(Sufficiency {
         split: eval_split.as_str().into(),
         panel: panel.iter().map(|k| k.source.name().to_string()).collect(),

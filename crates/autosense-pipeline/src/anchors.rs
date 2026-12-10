@@ -107,6 +107,8 @@ pub struct IdentitySide {
     pub key_item: Vec<usize>,
     pub query_rows: Vec<usize>,
     pub query_item: Vec<usize>,
+    /// Bootstrap cluster of each query (see [`IdentitySide::clustered`]).
+    pub query_cluster: Vec<usize>,
     /// Leave-one-out sides only: each row's position within its item. A query
     /// ignores the key at its own position in every item.
     pub pos: Option<Vec<usize>>,
@@ -116,7 +118,7 @@ impl IdentitySide {
     pub fn new(rows: &[usize], group: &[usize]) -> Self {
         let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         rows.iter().for_each(|r| by.entry(group[*r]).or_default().push(*r));
-        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], pos: None };
+        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], query_cluster: vec![], pos: None };
         for (item, (_, members)) in by.into_iter().enumerate() {
             assert!(members.len() >= 2, "an item needs a key row and a query row");
             let half = members.len() / 2;
@@ -130,6 +132,7 @@ impl IdentitySide {
                 }
             }
         }
+        s.query_cluster = s.query_item.clone();
         s
     }
 
@@ -137,13 +140,16 @@ impl IdentitySide {
     /// with every group's rows except the one at position `p`, so the true
     /// group is treated exactly like the others. Twice the queries of
     /// [`IdentitySide::new`].
+    ///
+    /// An item with a single row has no key to be retrieved by and is left
+    /// out; `n_items` counts the items kept.
     pub fn leave_one_out(rows: &[usize], group: &[usize]) -> Self {
         let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         rows.iter().for_each(|r| by.entry(group[*r]).or_default().push(*r));
-        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], pos: None };
+        by.retain(|_, members| members.len() >= 2);
+        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], query_cluster: vec![], pos: None };
         let mut pos = Vec::new();
         for (item, (_, members)) in by.into_iter().enumerate() {
-            assert!(members.len() >= 2, "an item needs at least two rows");
             for (p, r) in members.into_iter().enumerate() {
                 s.key_rows.push(r);
                 s.key_item.push(item);
@@ -152,8 +158,16 @@ impl IdentitySide {
         }
         s.query_rows = s.key_rows.clone();
         s.query_item = s.key_item.clone();
+        s.query_cluster = s.query_item.clone();
         s.pos = Some(pos);
         s
+    }
+
+    /// Resamples by lineage group instead of by item, for items that are
+    /// finer than the groups the splits were drawn by.
+    pub fn clustered(mut self, lineage: &[usize]) -> Self {
+        self.query_cluster = self.query_rows.iter().map(|r| lineage[*r]).collect();
+        self
     }
 
     pub fn problem(&self, instruments: &[&Mat]) -> Identity {
@@ -161,11 +175,11 @@ impl IdentitySide {
             .iter()
             .map(|x| identity::similarity(&x.gather(&self.query_rows), &x.gather(&self.key_rows), &self.key_item, self.n_items, self.pos.as_deref().map(|p| (p, p))))
             .collect();
-        Identity { n_items: self.n_items, query_item: self.query_item.clone(), sims }
+        Identity { n_items: self.n_items, query_item: self.query_item.clone(), query_cluster: self.query_cluster.clone(), sims }
     }
 }
 
 /// Interval on the identity gain of `joint` over `base` (instrument indices).
 pub fn identity_gain(train: &Identity, eval: &Identity, base: &[usize], joint: &[usize]) -> Result<Interval> {
-    interval(&identity::gain_rows(train, eval, base, joint), &eval.query_item)
+    interval(&identity::gain_rows(train, eval, base, joint), &eval.query_cluster)
 }
