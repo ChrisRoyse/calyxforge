@@ -68,6 +68,8 @@ enum Cmd {
         #[arg(long)]
         confirm_single_use: bool,
     },
+    /// Refuse to start a run unless the GPU is exclusive (>= 30 GiB free).
+    GpuPreflight,
     /// Evaluate the training gate. Fails closed.
     TrainGated {
         #[arg(long)]
@@ -136,6 +138,11 @@ fn run(cli: Cli) -> Result<Value> {
             let store = Store::open_rw(&store)?;
             let ids = open_sealed(&store, &dataset, &atoms, confirm_single_use)?;
             Ok(json!({ "status": "consumed", "n_atoms": ids.len(), "ids": ids }))
+        }
+        Cmd::GpuPreflight => {
+            let snap = autosense::gpu::snapshot()?;
+            autosense::gpu::require_exclusive(&snap)?;
+            Ok(json!({ "status": "exclusive", "gpu": snap }))
         }
         Cmd::TrainGated {
             admitted_senses,

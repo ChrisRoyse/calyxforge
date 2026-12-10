@@ -212,3 +212,28 @@ fn split_assignment_matches_an_independent_implementation() {
         assert_eq!(assign(seed, group).as_str(), want, "({seed}, {group})");
     }
 }
+
+#[test]
+fn gpu_preflight_refuses_a_shared_gpu_and_names_the_tenants() {
+    use autosense::gpu::{parse, require_exclusive};
+    // The aiwonder reading of 2026-12-09 23:53 host time (issue #2).
+    let shared = parse(
+        "32607, 20130\n",
+        "480682, VLLM::EngineCore, 11350\n1721343, build/bin/llama-server, 7440\n2892355, /srv/verbatim/env/app/bin/python, 1320\n",
+    )
+    .unwrap();
+    assert_eq!(shared.free_mib(), 12_477);
+    let err = require_exclusive(&shared).unwrap_err();
+    assert_eq!(err.code, Code::ErrGpuNotExclusive);
+    assert!(err.message.contains("pid 480682") && err.message.contains("llama-server"));
+
+    let idle = parse("32607, 1186\n", "").unwrap();
+    assert!(require_exclusive(&idle).is_ok());
+    let edge = parse("32607, 1888\n", "").unwrap();
+    assert_eq!(edge.free_mib(), 30_719);
+    assert_eq!(require_exclusive(&edge).unwrap_err().code, Code::ErrGpuNotExclusive);
+
+    assert_eq!(parse("", "").unwrap_err().code, Code::ErrGpuNotExclusive);
+    assert_eq!(parse("32607, 1\n32607, 1\n", "").unwrap_err().code, Code::ErrGpuNotExclusive);
+    assert_eq!(parse("32607, x\n", "").unwrap_err().code, Code::ErrGpuNotExclusive);
+}

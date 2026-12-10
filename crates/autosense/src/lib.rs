@@ -6,6 +6,7 @@
 pub mod access;
 pub mod contract;
 pub mod error;
+pub mod gpu;
 pub mod ledger;
 pub mod sealed;
 pub mod split;

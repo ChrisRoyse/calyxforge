@@ -22,3 +22,7 @@ pub const FAMILY_ALPHA: f64 = 0.05;
 pub fn alpha_adj() -> f64 {
     FAMILY_ALPHA / M_MAX as f64
 }
+
+/// Free VRAM required at run start (owner ruling T1, issue #3: the GPU is
+/// exclusive during runs; the owner stops other tenants, this code never does).
+pub const MIN_FREE_VRAM_MIB: u64 = 30 * 1024;

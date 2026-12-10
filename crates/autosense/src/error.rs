@@ -18,6 +18,7 @@ pub enum Code {
     ErrFailedKnownZero,
     ErrFingerprintKeyDetected,
     ErrSyntaxOrSandbox,
+    ErrGpuNotExclusive,
     ErrStoreMissing,
     ErrStoreCorrupt,
     ErrLedgerChainBroken,

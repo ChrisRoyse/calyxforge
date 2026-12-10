@@ -37,5 +37,6 @@ run sufficiency    $S/train_gate.rs 's/if deficit > 0.0 {/if false {/' train_gat
 run dup-ids        $S/split.rs 's/if assignment.insert(a.id.clone(), s).is_some() {/if { assignment.insert(a.id.clone(), s); false } {/' seal_refuses
 run thin-split     $S/split.rs 's/if split_ids.len() < MIN_SAMPLES {/if false {/' seal_refuses
 run group-hash     $S/split.rs 's/h.update(group.as_bytes());/h.update(group.as_bytes()); h.update(seed.len().to_be_bytes());/' split_assignment_matches
+run gpu-floor      $S/gpu.rs 's/if snap.free_mib() >= MIN_FREE_VRAM_MIB {/if true {/' gpu_preflight_refuses
 git checkout -q -- .
 cd "$root" && git worktree remove --force "$wt"
