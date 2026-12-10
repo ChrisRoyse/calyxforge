@@ -39,6 +39,25 @@ enum Cmd {
         #[arg(long)]
         seed: String,
     },
+    /// Judge a raw oracle record (repeatability, base suites, and with
+    /// --mutation-check whether each function's suite notices a broken body)
+    /// and persist one audit per atom in dj_oracle_audits.
+    AuditOracle {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        dataset: String,
+        /// Directory written by code/oracle.py.
+        #[arg(long)]
+        runs: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        docker_repeats: usize,
+        #[arg(long)]
+        mutation_check: bool,
+        /// Per-atom audits as JSON lines.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// List the atom ids of one split, if the role may read it.
     ReadSplit {
         #[arg(long)]
@@ -116,10 +135,25 @@ fn read_atoms(path: &Path) -> Result<Vec<AtomRef>> {
 
 fn run(cli: Cli) -> Result<Value> {
     match cli.cmd {
+        Cmd::AuditOracle { store, dataset, runs, docker_repeats, mutation_check, out } => {
+            let (audits, summary) = autosense::oracle::audit(&runs, docker_repeats, mutation_check)?;
+            let store = Store::open_rw(&store)?;
+            autosense::oracle::persist(&store, &dataset, &audits)?;
+            let body: String = audits.iter().map(|a| serde_json::to_string(a).unwrap_or_default() + "
+").collect();
+            std::fs::write(&out, body).map_err(|e| Refusal::new(Code::ErrIo, format!("write {}: {e}", out.display()), "check the path"))?;
+            Ledger::new(&store).append(autosense::EntryKind::Note, "audit-oracle", json!({ "dataset": dataset, "summary": summary }))?;
+            Ok(json!({ "status": "audited", "dataset": dataset, "summary": summary, "audits": out }))
+        }
         Cmd::SealSplits { store, dataset, atoms, seed } => {
+            // An atom that names an oracle is sealed only with a valid audit on record.
+            let declared = std::fs::read_to_string(&atoms).unwrap_or_default().lines().any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["oracle"].is_string()));
             let atoms = read_atoms(&atoms)?;
             let (manifest, assignment) = seal(&dataset, &seed, &atoms)?;
             let store = Store::open_rw(&store)?;
+            if declared {
+                autosense::oracle::require_valid(&store, &dataset, &atoms.iter().map(|a| a.id.clone()).collect::<Vec<_>>())?;
+            }
             persist_seal(&store, &manifest, &assignment)?;
             Ok(json!({ "status": "sealed", "manifest": manifest }))
         }
