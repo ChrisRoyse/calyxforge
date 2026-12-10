@@ -1,0 +1,157 @@
+//! The identity bound (bits paper §8.5).
+//!
+//! The anchor is which of `N` enumerated items a query came from, so
+//! `H(Y) = log2 N` exactly and the uniform baseline is exactly right. Each
+//! instrument contributes one similarity between query `i` and item `j`,
+//! standardised within the query's row; a panel scores item `j` by a weighted
+//! sum and predicts through a softmax over all `N` items. The per-query
+//! quantity `log2 N + log2 softmax_i(true item)` is a lower bound in
+//! expectation on the bits the panel's readings carry about identity, and
+//! never exceeds `log2 N`.
+//!
+//! Weights are fitted on one identity problem (design items) and scored on
+//! another (evaluation items); the paper fits on half the queries of one
+//! problem and scores the other half. Each instrument enters through one
+//! weight on one scalar similarity, so information living in an interaction
+//! between instruments is invisible here. That limit is the paper's.
+
+use crate::mat::Mat;
+
+#[derive(Debug, Clone)]
+pub struct Identity {
+    pub n_items: usize,
+    /// True item of each query.
+    pub query_item: Vec<usize>,
+    /// Per instrument: queries by items, standardised within each row.
+    pub sims: Vec<Mat>,
+}
+
+fn unit_rows(m: &Mat) -> Mat {
+    let mut u = m.clone();
+    for i in 0..u.rows {
+        let norm = u.row(i).iter().map(|v| v * v).sum::<f64>().sqrt();
+        if norm > 0.0 {
+            u.row_mut(i).iter_mut().for_each(|v| *v /= norm);
+        }
+    }
+    u
+}
+
+/// Query-by-item similarity: the largest cosine between the query's reading
+/// and any key reading of the item, standardised within each query row. Query
+/// and key rows must come from disjoint atoms.
+pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize) -> Mat {
+    assert_eq!(query.cols, key.cols, "query and key readings differ in width");
+    assert_eq!(key.rows, key_item.len());
+    let mut seen = vec![false; n_items];
+    key_item.iter().for_each(|j| seen[*j] = true);
+    assert!(seen.iter().all(|s| *s), "an item has no key reading");
+    let (q, k) = (unit_rows(query), unit_rows(key));
+    let mut out = Mat { rows: q.rows, cols: n_items, data: vec![f64::NEG_INFINITY; q.rows * n_items] };
+    for i in 0..q.rows {
+        let qi = q.row(i);
+        let o = out.row_mut(i);
+        for (r, item) in key_item.iter().enumerate() {
+            let s: f64 = qi.iter().zip(k.row(r)).map(|(a, b)| a * b).sum();
+            if s > o[*item] {
+                o[*item] = s;
+            }
+        }
+        let mean = o.iter().sum::<f64>() / n_items as f64;
+        let sd = (o.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n_items as f64).sqrt();
+        // A row that cannot tell items apart reads zero for every item.
+        o.iter_mut().for_each(|v| *v = if sd > 1e-12 { (*v - mean) / sd } else { 0.0 });
+    }
+    out
+}
+
+fn scores(p: &Identity, which: &[usize], w: &[f64], i: usize) -> Vec<f64> {
+    let mut s = vec![0.0; p.n_items];
+    for (k, wk) in which.iter().zip(w) {
+        for (sj, z) in s.iter_mut().zip(p.sims[*k].row(i)) {
+            *sj += wk * z;
+        }
+    }
+    s
+}
+
+fn log_softmax_at(s: &[f64], j: usize) -> f64 {
+    let top = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    s[j] - top - s.iter().map(|v| (v - top).exp()).sum::<f64>().ln()
+}
+
+/// Per-query bound in bits for the instruments `which` with weights `w`.
+pub fn bound_rows(p: &Identity, which: &[usize], w: &[f64]) -> Vec<f64> {
+    let log_n = (p.n_items as f64).log2();
+    (0..p.query_item.len())
+        .map(|i| log_n + log_softmax_at(&scores(p, which, w, i), p.query_item[i]) / std::f64::consts::LN_2)
+        .collect()
+}
+
+fn objective(p: &Identity, which: &[usize], w: &[f64], ridge: f64) -> (f64, Vec<f64>) {
+    let q = p.query_item.len() as f64;
+    let mut f = 0.0;
+    let mut g = vec![0.0; w.len()];
+    for i in 0..p.query_item.len() {
+        let s = scores(p, which, w, i);
+        let top = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let lse = top + s.iter().map(|v| (v - top).exp()).sum::<f64>().ln();
+        let t = p.query_item[i];
+        f += s[t] - lse;
+        for (a, k) in which.iter().enumerate() {
+            let z = p.sims[*k].row(i);
+            let expect: f64 = s.iter().zip(z).map(|(sj, zj)| (sj - lse).exp() * zj).sum();
+            g[a] += z[t] - expect;
+        }
+    }
+    f = f / q - 0.5 * ridge * w.iter().map(|v| v * v).sum::<f64>();
+    for (ga, wa) in g.iter_mut().zip(w) {
+        *ga = *ga / q - ridge * wa;
+    }
+    (f, g)
+}
+
+/// Maximises the mean log-softmax of the true item (concave) by gradient
+/// ascent with backtracking.
+pub fn fit_weights(p: &Identity, which: &[usize], ridge: f64) -> Vec<f64> {
+    let mut w = vec![0.0; which.len()];
+    let mut step = 1.0;
+    let (mut f, mut g) = objective(p, which, &w, ridge);
+    for _ in 0..500 {
+        let g2: f64 = g.iter().map(|v| v * v).sum();
+        if g.iter().all(|v| v.abs() <= 1e-7) {
+            break;
+        }
+        let mut moved = false;
+        for _ in 0..60 {
+            let trial: Vec<f64> = w.iter().zip(&g).map(|(a, b)| a + step * b).collect();
+            let (ft, gt) = objective(p, which, &trial, ridge);
+            if ft >= f + 1e-4 * step * g2 {
+                w = trial;
+                f = ft;
+                g = gt;
+                step *= 2.0;
+                moved = true;
+                break;
+            }
+            step *= 0.5;
+        }
+        if !moved {
+            break;
+        }
+    }
+    w
+}
+
+pub const RIDGE: f64 = 1e-3;
+
+/// Per-query bits of the panel `which` on `eval`, weights fitted on `train`.
+pub fn panel_rows(train: &Identity, eval: &Identity, which: &[usize]) -> Vec<f64> {
+    bound_rows(eval, which, &fit_weights(train, which, RIDGE))
+}
+
+/// Per-query gain of `joint` over `base` on `eval`, weights fitted on `train`.
+pub fn gain_rows(train: &Identity, eval: &Identity, base: &[usize], joint: &[usize]) -> Vec<f64> {
+    let b = panel_rows(train, eval, base);
+    panel_rows(train, eval, joint).iter().zip(&b).map(|(j, b)| j - b).collect()
+}

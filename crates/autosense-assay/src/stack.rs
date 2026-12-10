@@ -1,0 +1,215 @@
+//! Held-out conditional gain by posterior stacking (bits paper §8.2, §8.4).
+//!
+//! Stage one turns each instrument's reading into class log-posteriors with a
+//! multinomial logistic regression whose regularisation is chosen by inner
+//! group-fold log-loss; training rows get out-of-fold readings, evaluation
+//! rows get the reading of a model fitted on all training rows. Stage two fits
+//! the same kind of regression on the concatenated stage-one readings, with
+//! and without the candidate. The per-row gain is
+//! `log2 q1(y | panel, candidate) - log2 q0(y | panel)` on evaluation rows.
+//!
+//! Departure from the paper, stated: the paper cross-fits within one sample
+//! over outer folds. Here the models are fitted on training rows from other
+//! lineage groups (the design splits) and scored on a disjoint evaluation
+//! split, so no outer fold is needed. Seeds vary the inner folds only.
+//!
+//! By Proposition 4 the expected gain equals the conditional information minus
+//! the joint-model error plus the baseline-model error, so it is a lower bound
+//! only where the baseline error is not the larger. That is checked by running
+//! known-zero controls through this same function, not assumed.
+
+use crate::mat::Mat;
+use crate::softmax;
+use rand::SeedableRng;
+use rand::seq::SliceRandom;
+use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Variant {
+    /// Stage two sees class log-posteriors.
+    LogPost,
+    /// Stage two sees log-posteriors and posteriors.
+    LogPostPlusPost,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StackOpts {
+    pub seeds: Vec<u64>,
+    pub lambdas: Vec<f64>,
+    pub oof_folds: usize,
+    pub select_folds: usize,
+    pub variant: Variant,
+}
+
+impl Default for StackOpts {
+    fn default() -> Self {
+        Self {
+            seeds: vec![11, 23, 37, 41, 53],
+            lambdas: vec![1e-4, 1e-3, 1e-2, 1e-1, 1.0],
+            oof_folds: 5,
+            select_folds: 3,
+            variant: Variant::LogPost,
+        }
+    }
+}
+
+/// Labels and lineage groups. Evaluation groups are needed only by the
+/// bootstrap, so they are not part of the task.
+#[derive(Debug, Clone, Copy)]
+pub struct Task<'a> {
+    pub classes: usize,
+    pub y_train: &'a [usize],
+    pub g_train: &'a [usize],
+    pub y_eval: &'a [usize],
+}
+
+/// Fold index per row; every row of one group lands in one fold.
+pub fn group_folds(groups: &[usize], k: usize, seed: u64) -> Vec<usize> {
+    let mut uniq: Vec<usize> = groups.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    assert!(uniq.len() >= k, "fewer groups than folds");
+    uniq.shuffle(&mut ChaCha8Rng::seed_from_u64(seed));
+    let fold_of: std::collections::BTreeMap<usize, usize> = uniq.iter().enumerate().map(|(i, g)| (*g, i % k)).collect();
+    groups.iter().map(|g| fold_of[g]).collect()
+}
+
+fn split_rows(folds: &[usize], f: usize) -> (Vec<usize>, Vec<usize>) {
+    let inside = (0..folds.len()).filter(|i| folds[*i] == f).collect();
+    let outside = (0..folds.len()).filter(|i| folds[*i] != f).collect();
+    (inside, outside)
+}
+
+fn pick(y: &[usize], idx: &[usize]) -> Vec<usize> {
+    idx.iter().map(|i| y[*i]).collect()
+}
+
+fn select_lambda(x: &Mat, y: &[usize], groups: &[usize], classes: usize, opts: &StackOpts, seed: u64) -> f64 {
+    let folds = group_folds(groups, opts.select_folds, seed);
+    let mut best = (f64::INFINITY, opts.lambdas[0]);
+    for &lam in &opts.lambdas {
+        let mut loss = 0.0;
+        for f in 0..opts.select_folds {
+            let (inside, outside) = split_rows(&folds, f);
+            let m = softmax::fit(&x.gather(&outside), &pick(y, &outside), classes, lam);
+            loss += softmax::log_loss(&m, &x.gather(&inside), &pick(y, &inside)) * inside.len() as f64;
+        }
+        // Ties go to the stronger regularisation.
+        if loss <= best.0 {
+            best = (loss, lam);
+        }
+    }
+    best.1
+}
+
+fn features(lp: &Mat, variant: Variant) -> Mat {
+    let floor = (1e-9f64).ln();
+    let mut clipped = lp.clone();
+    clipped.data.iter_mut().for_each(|v| *v = v.max(floor));
+    match variant {
+        Variant::LogPost => clipped,
+        Variant::LogPostPlusPost => {
+            let mut post = lp.clone();
+            post.data.iter_mut().for_each(|v| *v = v.exp());
+            Mat::hcat(&[&clipped, &post])
+        }
+    }
+}
+
+/// One instrument's stage-one reading for one seed.
+#[derive(Debug, Clone)]
+pub struct Reading {
+    pub train: Mat,
+    pub eval: Mat,
+    /// Fits behind this reading that did not reach the gradient tolerance.
+    pub unconverged: usize,
+}
+
+fn mix(seed: u64, tag: u64) -> u64 {
+    seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(tag)
+}
+
+pub fn stage_one_seed(x_train: &Mat, x_eval: &Mat, task: &Task, opts: &StackOpts, seed: u64) -> Reading {
+    assert_eq!(x_train.rows, task.y_train.len());
+    assert_eq!(x_eval.rows, task.y_eval.len());
+    let lam = select_lambda(x_train, task.y_train, task.g_train, task.classes, opts, mix(seed, 1));
+    let folds = group_folds(task.g_train, opts.oof_folds, mix(seed, 2));
+    let mut oof = Mat::zeros(x_train.rows, task.classes);
+    let mut unconverged = 0;
+    for f in 0..opts.oof_folds {
+        let (inside, outside) = split_rows(&folds, f);
+        let m = softmax::fit(&x_train.gather(&outside), &pick(task.y_train, &outside), task.classes, lam);
+        unconverged += usize::from(!m.converged);
+        let lp = m.log_probs(&x_train.gather(&inside));
+        for (r, i) in inside.iter().enumerate() {
+            oof.row_mut(*i).copy_from_slice(lp.row(r));
+        }
+    }
+    let m = softmax::fit(x_train, task.y_train, task.classes, lam);
+    unconverged += usize::from(!m.converged);
+    Reading { train: features(&oof, opts.variant), eval: features(&m.log_probs(x_eval), opts.variant), unconverged }
+}
+
+/// Stage-one readings of one instrument, one per seed in `opts.seeds`.
+pub fn stage_one(x_train: &Mat, x_eval: &Mat, task: &Task, opts: &StackOpts) -> Vec<Reading> {
+    opts.seeds.par_iter().map(|s| stage_one_seed(x_train, x_eval, task, opts, *s)).collect()
+}
+
+/// `log2 q(y_i | readings)` on evaluation rows. With no readings, `q` is the
+/// training class prior (add-half smoothed so an unseen class is not `-inf`).
+fn held_out_log2(readings: &[&Reading], task: &Task, opts: &StackOpts, seed: u64) -> (Vec<f64>, usize) {
+    let ln2 = std::f64::consts::LN_2;
+    if readings.is_empty() {
+        let mut counts = vec![0.5; task.classes];
+        task.y_train.iter().for_each(|c| counts[*c] += 1.0);
+        let total: f64 = counts.iter().sum();
+        return (task.y_eval.iter().map(|c| (counts[*c] / total).log2()).collect(), 0);
+    }
+    let train = Mat::hcat(&readings.iter().map(|r| &r.train).collect::<Vec<_>>());
+    let eval = Mat::hcat(&readings.iter().map(|r| &r.eval).collect::<Vec<_>>());
+    let lam = select_lambda(&train, task.y_train, task.g_train, task.classes, opts, mix(seed, 3));
+    let m = softmax::fit(&train, task.y_train, task.classes, lam);
+    let lp = m.log_probs(&eval);
+    let rows = task.y_eval.iter().enumerate().map(|(i, c)| lp.row(i)[*c] / ln2).collect();
+    (rows, usize::from(!m.converged) + readings.iter().map(|r| r.unconverged).sum::<usize>())
+}
+
+#[derive(Debug, Clone)]
+pub struct GainRows {
+    /// Per evaluation row, averaged over seeds, in bits.
+    pub gains: Vec<f64>,
+    pub base_log2: Vec<f64>,
+    pub joint_log2: Vec<f64>,
+    pub unconverged: usize,
+}
+
+/// Per-row held-out gain of `joint` over `base`. Each element of either slice
+/// is one instrument's per-seed readings from [`stage_one`]; `joint` must
+/// contain every instrument of `base` for the inputs to be nested.
+pub fn gain_rows(task: &Task, base: &[&[Reading]], joint: &[&[Reading]], opts: &StackOpts) -> GainRows {
+    let n = task.y_eval.len();
+    let per_seed: Vec<(Vec<f64>, Vec<f64>, usize)> = (0..opts.seeds.len())
+        .into_par_iter()
+        .map(|s| {
+            let seed = opts.seeds[s];
+            let (b, ub) = held_out_log2(&base.iter().map(|r| &r[s]).collect::<Vec<_>>(), task, opts, seed);
+            let (j, uj) = held_out_log2(&joint.iter().map(|r| &r[s]).collect::<Vec<_>>(), task, opts, seed);
+            (b, j, ub + uj)
+        })
+        .collect();
+    let k = per_seed.len() as f64;
+    let mut base_log2 = vec![0.0; n];
+    let mut joint_log2 = vec![0.0; n];
+    let mut unconverged = 0;
+    for (b, j, u) in &per_seed {
+        for i in 0..n {
+            base_log2[i] += b[i] / k;
+            joint_log2[i] += j[i] / k;
+        }
+        unconverged += u;
+    }
+    let gains = joint_log2.iter().zip(&base_log2).map(|(j, b)| j - b).collect();
+    GainRows { gains, base_log2, joint_log2, unconverged }
+}

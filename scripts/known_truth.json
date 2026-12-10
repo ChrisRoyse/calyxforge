@@ -1,0 +1,26 @@
+{
+ "copy_of_panel_member": {
+  "panel_bits": 0.3914,
+  "true_gain_bits": 0.0
+ },
+ "candidate_carries_nothing": {
+  "panel_bits": 0.3914,
+  "true_gain_bits": 0.0
+ },
+ "gaussian_weak_panel": {
+  "panel_bits": 0.3914,
+  "true_gain_bits": 0.9992
+ },
+ "gaussian_strong_panel": {
+  "panel_bits": 1.7152,
+  "true_gain_bits": 0.3052
+ },
+ "gaussian_weak_candidate": {
+  "panel_bits": 0.3914,
+  "true_gain_bits": 0.1537
+ },
+ "no_panel_gaussian": {
+  "panel_bits": 0.0,
+  "true_gain_bits": 1.0899
+ }
+}

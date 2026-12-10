@@ -11,4 +11,7 @@ autosense = { path = "../autosense" }
 calyx-assay = { git = "https://github.com/ChrisRoyse/Calyx", rev = "fe1d796a55c96bc161ea872daf9b1db56accd3be" }
 calyx-core = { git = "https://github.com/ChrisRoyse/Calyx", rev = "fe1d796a55c96bc161ea872daf9b1db56accd3be" }
 rand = "0.9"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 rand_chacha = "0.9"
