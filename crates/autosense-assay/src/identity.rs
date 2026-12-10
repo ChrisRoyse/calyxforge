@@ -167,7 +167,13 @@ pub fn fit_weights(p: &Identity, which: &[usize], ridge: f64) -> Vec<f64> {
     w
 }
 
-pub const RIDGE: f64 = 1e-3;
+/// Only large enough to keep the objective strictly concave. A ridge of 1e-3
+/// was a real error: where items are told apart by small differences in
+/// similarity the best weight is large (about 24 on a rehearsal cohort), the
+/// penalty then costs tenths of a bit, and a second copy of the instrument
+/// buys the same total weight at half the penalty, so a copy "added" 0.32
+/// bits. Found by the copy control on a rehearsal cohort.
+pub const RIDGE: f64 = 1e-6;
 
 /// Per-query bits of the panel `which` on `eval`, weights fitted on `train`.
 pub fn panel_rows(train: &Identity, eval: &Identity, which: &[usize]) -> Vec<f64> {
