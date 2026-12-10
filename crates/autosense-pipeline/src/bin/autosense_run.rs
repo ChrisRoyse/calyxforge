@@ -502,10 +502,21 @@ fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
             let hashes: Vec<String> = sources.iter().map(Source::sha256).collect();
             let listed = json!(hashes) == v["sha256"];
             let in_ledger = frozen.contains(&json!(hashes));
-            panels.push(json!({ "file": f.strip_prefix(run).unwrap_or(&f).to_string_lossy().replace('\\', "/"), "senses": hashes.len(), "hashes_match_contents": listed, "recorded_in_ledger": in_ledger }));
+            // A sense computed outside this binary is pinned by the hash of its reading file; re-hash the file beside the panel.
+            let mut reading_files = 0usize;
+            let mut bad_files: Vec<String> = Vec::new();
+            for s in &sources {
+                if let Source::Embedding { file, sha256, .. } = s {
+                    reading_files += 1;
+                    if sha256_of(&dir.join(file)).ok().as_deref() != Some(sha256.as_str()) {
+                        bad_files.push(file.clone());
+                    }
+                }
+            }
+            panels.push(json!({ "file": f.strip_prefix(run).unwrap_or(&f).to_string_lossy().replace('\\', "/"), "senses": hashes.len(), "hashes_match_contents": listed, "recorded_in_ledger": in_ledger, "reading_files": reading_files, "reading_files_mismatched": bad_files }));
         }
     }
-    check("every panel file hashes to its listed senses and was recorded in the ledger", !panels.is_empty() && panels.iter().all(|p| p["hashes_match_contents"] == true && p["recorded_in_ledger"] == true), json!(panels));
+    check("every panel file hashes to its listed senses, was recorded in the ledger, and its reading files match their pinned hashes", !panels.is_empty() && panels.iter().all(|p| p["hashes_match_contents"] == true && p["recorded_in_ledger"] == true && p["reading_files_mismatched"] == json!([])), json!(panels));
     // 5. The sealed verdict.
     let consumed = autosense::sealed::is_consumed(&store, &common.dataset)?;
     let verdict_path = run.join("sealed").join("sealed_verdict.json");

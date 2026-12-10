@@ -8,3 +8,4 @@
 *.safetensors
 /target-mut/
 /target-kernel/
+.playwright-mcp/
