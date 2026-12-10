@@ -39,8 +39,10 @@ fn unit_rows(m: &Mat) -> Mat {
 
 /// Query-by-item similarity: the largest cosine between the query's reading
 /// and any key reading of the item, standardised within each query row. Query
-/// and key rows must come from disjoint atoms.
-pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize) -> Mat {
+/// and key rows must come from disjoint atoms: when the same atoms serve as
+/// both, `own_key[i]` names the key row that is query `i` itself and that row
+/// is skipped for that query (leave-one-out).
+pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize, own_key: Option<&[usize]>) -> Mat {
     assert_eq!(query.cols, key.cols, "query and key readings differ in width");
     assert_eq!(key.rows, key_item.len());
     let mut seen = vec![false; n_items];
@@ -52,6 +54,9 @@ pub fn similarity(query: &Mat, key: &Mat, key_item: &[usize], n_items: usize) ->
         let qi = q.row(i);
         let o = out.row_mut(i);
         for (r, item) in key_item.iter().enumerate() {
+            if own_key.is_some_and(|o| o[i] == r) {
+                continue;
+            }
             let s: f64 = qi.iter().zip(k.row(r)).map(|(a, b)| a * b).sum();
             if s > o[*item] {
                 o[*item] = s;

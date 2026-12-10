@@ -93,13 +93,15 @@ pub struct IdentitySide {
     pub key_item: Vec<usize>,
     pub query_rows: Vec<usize>,
     pub query_item: Vec<usize>,
+    /// Leave-one-out sides only: the key row that is each query itself.
+    pub own_key: Option<Vec<usize>>,
 }
 
 impl IdentitySide {
     pub fn new(rows: &[usize], group: &[usize]) -> Self {
         let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         rows.iter().for_each(|r| by.entry(group[*r]).or_default().push(*r));
-        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![] };
+        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], own_key: None };
         for (item, (_, members)) in by.into_iter().enumerate() {
             assert!(members.len() >= 2, "an item needs a key row and a query row");
             let half = members.len() / 2;
@@ -116,10 +118,29 @@ impl IdentitySide {
         s
     }
 
+    /// Every row is a query; its keys are the other rows of its group and all
+    /// rows of every other group. Twice the queries of [`IdentitySide::new`].
+    pub fn leave_one_out(rows: &[usize], group: &[usize]) -> Self {
+        let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        rows.iter().for_each(|r| by.entry(group[*r]).or_default().push(*r));
+        let mut s = Self { n_items: by.len(), key_rows: vec![], key_item: vec![], query_rows: vec![], query_item: vec![], own_key: None };
+        for (item, (_, members)) in by.into_iter().enumerate() {
+            assert!(members.len() >= 2, "an item needs at least two rows");
+            for r in members {
+                s.key_rows.push(r);
+                s.key_item.push(item);
+            }
+        }
+        s.query_rows = s.key_rows.clone();
+        s.query_item = s.key_item.clone();
+        s.own_key = Some((0..s.key_rows.len()).collect());
+        s
+    }
+
     pub fn problem(&self, instruments: &[&Mat]) -> Identity {
         let sims = instruments
             .iter()
-            .map(|x| identity::similarity(&x.gather(&self.query_rows), &x.gather(&self.key_rows), &self.key_item, self.n_items))
+            .map(|x| identity::similarity(&x.gather(&self.query_rows), &x.gather(&self.key_rows), &self.key_item, self.n_items, self.own_key.as_deref()))
             .collect();
         Identity { n_items: self.n_items, query_item: self.query_item.clone(), sims }
     }
