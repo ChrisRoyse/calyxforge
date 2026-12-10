@@ -1,0 +1,26 @@
+# Apptainer definition equivalent to release/Dockerfile.
+# NOT BUILT OR RUN by the author: Apptainer is not installed on the build host.
+#
+#   apptainer build autosense-verify.sif release/autosense.def      (from the repository root)
+#   apptainer run --containall --bind /path/to/var:/work/var:ro autosense-verify.sif
+Bootstrap: docker
+From: rust:1.95.0-bookworm
+
+%files
+    Cargo.toml /work/Cargo.toml
+    Cargo.lock /work/Cargo.lock
+    rust-toolchain.toml /work/rust-toolchain.toml
+    crates /work/crates
+    reproduce.sh /work/reproduce.sh
+    scripts /work/scripts
+    py /work/py
+    code /work/code
+
+%post
+    apt-get update && apt-get install -y --no-install-recommends python3 clang libclang-dev cmake && rm -rf /var/lib/apt/lists/*
+    cd /work
+    cargo build --release --locked --workspace --exclude autosense-kernel --exclude autosense-ward
+    chmod -R a+rX /work
+
+%runscript
+    cd /work && exec ./reproduce.sh verify-autosense "$@"
