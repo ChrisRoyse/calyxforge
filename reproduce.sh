@@ -30,7 +30,7 @@ fi
 if [ -f var/data/shadowbox.v1/manifest.json ]; then
   step "regenerate ShadowBox.v1 from its seed and compare with the sealed cohort"
   T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-  python3 - "$T" <<'PY'
+  python3 - "$T/gen" <<'PY'
 import json, subprocess, sys
 m = json.load(open("var/data/shadowbox.v1/manifest.json"))
 subprocess.check_call(["target/release/shadowbox-gen", "--out", sys.argv[1], "--seed", str(m["seed"]), "--trajectories", str(m["trajectories"]), "--decoy-trajectories", str(m["decoy_trajectories"])], stdout=subprocess.DEVNULL)
