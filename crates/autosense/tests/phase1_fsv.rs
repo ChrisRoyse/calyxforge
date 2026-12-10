@@ -193,3 +193,22 @@ fn verifier_never_creates_a_missing_store() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!missing.exists());
 }
+
+/// Vectors computed with Python `hashlib`, not with this crate
+/// (see `scripts/split_golden.py`).
+#[test]
+fn split_assignment_matches_an_independent_implementation() {
+    let golden = [
+        ("seed-1", "traj-00000", "sealed-final"),
+        ("seed-1", "traj-00001", "eval-certify"),
+        ("seed-1", "traj-00002", "sealed-final"),
+        ("seed-1", "traj-00003", "design-train"),
+        ("seed-2", "traj-00000", "eval-certify"),
+        ("shadowbox.v1", "repo/issue-17", "design-train"),
+        ("s", "g", "design-train"),
+        ("seed-1", "traj-00007", "design-select"),
+    ];
+    for (seed, group, want) in golden {
+        assert_eq!(assign(seed, group).as_str(), want, "({seed}, {group})");
+    }
+}
