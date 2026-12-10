@@ -179,7 +179,7 @@ fn predictions_are_scored_against_labels_and_silence_counts_as_wrong() {
 fn merkle_root_ignores_arm_order_and_moves_when_any_result_moves() {
     let arm = |name: &str, served: bool| ArmResult {
         arm: name.into(), panel: vec![], panel_sha256: vec![], admitted_senses: 0, rows: 10, coverage: 1.0, accuracy: None, ece: None, sufficiency: None,
-        gate: json!(null), served, binary: json!(null), runtime_gate: json!(null), notes: vec![],
+        gate: json!(null), served, binary: Some(json!(null)), runtime_gate: json!(null), notes: vec![],
     };
     let (a, b, c) = (arm("a", true), arm("b", false), arm("c", true));
     let root = merkle_root(&[a.clone(), b.clone(), c.clone()]);
@@ -188,6 +188,20 @@ fn merkle_root_ignores_arm_order_and_moves_when_any_result_moves() {
     assert_ne!(root, merkle_root(&[a.clone(), b.clone()]));
     assert_ne!(merkle_root(&[a]), merkle_root(&[]));
     assert_eq!(root.len(), 64);
+}
+
+#[test]
+fn an_arm_record_written_before_a_field_existed_reads_back_to_the_same_bytes() {
+    // A verdict sealed before `binary` was added has no such key. Reading it and writing it again
+    // must give the bytes that were hashed then, or its Merkle root can no longer be recomputed.
+    let old = r#"{"arm":"a","panel":[],"panel_sha256":[],"admitted_senses":0,"rows":10,"coverage":1.0,"accuracy":null,"ece":null,"sufficiency":null,"gate":null,"served":true,"runtime_gate":{"status":"x"},"notes":[]}"#;
+    let back: ArmResult = serde_json::from_str(old).unwrap();
+    assert_eq!(String::from_utf8(serde_json::to_vec(&back).unwrap()).unwrap(), old);
+    // A record that did carry the key, even as null, keeps it.
+    let newer = old.replace(r#""served":true,"#, r#""served":true,"binary":null,"#);
+    let back: ArmResult = serde_json::from_str(&newer).unwrap();
+    assert_eq!(String::from_utf8(serde_json::to_vec(&back).unwrap()).unwrap(), newer);
+    assert_ne!(merkle_root(&[serde_json::from_str(old).unwrap()]), merkle_root(&[back]));
 }
 
 #[test]

@@ -53,13 +53,20 @@ pub struct ArmResult {
     /// Whether the two-tier gate would let this arm's predictor serve.
     pub served: bool,
     /// The decision anchor Y_bin, read off the same predictor: "is the label
-    /// the positive class or not". Present when the cohort names one.
-    #[serde(default)]
-    pub binary: Value,
+    /// the positive class or not". `None` only for records written before this
+    /// field existed: they are written back without it, so their bytes, and
+    /// with them the sealed Merkle root, stay what they were.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub binary: Option<Value>,
     /// The two-tier runtime gate's results for this arm's answers, or why there is none.
     #[serde(default)]
     pub runtime_gate: Value,
     pub notes: Vec<String>,
+}
+
+/// A key that is present, even as null, is `Some`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 /// An arm's result together with what the runtime gate needs to judge its answers.
@@ -78,7 +85,7 @@ thread_local! {
 impl ArmResult {
     fn binary_from(&mut self, post: &[f64], classes: usize, y: &[usize], groups: &[usize]) {
         if let Some(k) = BINARY_POSITIVE.with(|b| b.get()).filter(|k| *k < classes) {
-            self.binary = binary_readout(post, classes, y, groups, k).unwrap_or_else(|e| json!({ "refusal": e }));
+            self.binary = Some(binary_readout(post, classes, y, groups, k).unwrap_or_else(|e| json!({ "refusal": e })));
         }
     }
 }
@@ -223,7 +230,7 @@ pub fn score_panel_arm_full(c: &Cohort, arm: &PanelArm, train_splits: &[Split], 
             Err(r) => json!(r),
         },
         served,
-        binary: Value::Null,
+        binary: Some(Value::Null),
         runtime_gate: Value::Null,
         notes,
     };
@@ -279,7 +286,7 @@ pub fn score_predictions(c: &Cohort, rows: &[usize], path: &Path, arm: &str) -> 
         sufficiency: None,
         gate: json!("none: this arm has no gate"),
         served: true,
-        binary: Value::Null,
+        binary: Some(Value::Null),
         runtime_gate: Value::Null,
         notes: vec![format!("{} of {} answered rows gave a confidence", conf.len(), answered)],
     })
