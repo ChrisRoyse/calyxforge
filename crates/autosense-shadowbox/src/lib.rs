@@ -1,21 +1,28 @@
 //! ShadowBox.v1: a synthetic world with known ground truth.
 //!
-//! Each trajectory carries five hidden constants `k1..k5` in `Z_6`. Every atom
-//! of the trajectory re-encodes each constant as a sum (or difference) of two
-//! observable values, one of which is a fresh uniform mask. Each observable is
-//! therefore uniform and independent of every hidden constant on its own; a
-//! constant is readable only by combining two specific observables.
+//! Each trajectory carries five hidden constants `k1..k5`, with `k_j` in
+//! `Z_{MODULI[j]}` = `Z_2, Z_3, Z_2, Z_3, Z_6`. Every atom of the trajectory
+//! re-encodes each constant as a sum (or difference) of two observable values
+//! in `Z_6`, one of which is a fresh uniform mask. Each observable is therefore
+//! uniform on `Z_6` and independent of every hidden constant on its own; a
+//! constant is readable only by combining two specific observables and
+//! reducing by the right modulus.
 //!
 //! | constant | observable pair                       | relation                    |
 //! |----------|---------------------------------------|-----------------------------|
-//! | k1       | table `a0`, graph `deg`               | `(a0 + deg) mod 6`          |
-//! | k2       | table `a1`, graph `cyc`               | `(a1 + cyc) mod 6`          |
-//! | k3       | text word A (group), table `a2`       | `(groupA + a2) mod 6`       |
-//! | k4       | text word B (group), graph `tri`      | `(groupB + tri) mod 6`      |
+//! | k1       | table `a0`, graph `deg`               | `(a0 + deg) mod 2`          |
+//! | k2       | table `a1`, graph `cyc`               | `(a1 + cyc) mod 3`          |
+//! | k3       | text word A (group), table `a2`       | `(groupA + a2) mod 2`       |
+//! | k4       | text word B (group), graph `tri`      | `(groupB + tri) mod 3`      |
 //! | k5       | table `a3`, table `a4`                | `(a3 - a4) mod 6`           |
 //!
 //! Outcome: `y = 3 * ((k1 + k3) mod 2) + ((k2 + k4) mod 3)`, uniform on six
 //! classes. `k5` carries nothing about `y` and bits about trajectory identity.
+//!
+//! The moduli were fixed by `scripts/shadowbox_power.py --designs` before any
+//! estimator read any cohort: with all five constants in `Z_6` the constant
+//! admitted last adds only about 0.15 bits about identity among the ~250
+//! trajectories of one split; with these moduli the smallest is about 0.63.
 //!
 //! Departures from the PRD text, stated: table columns are the integer value
 //! plus `N(0, 0.1)` noise in a fixed column order, not rotated projections;
@@ -28,6 +35,13 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 pub const M: u64 = 6;
+pub const MODULI: [u64; 5] = [2, 3, 2, 3, 6];
+
+/// A value `p` in `Z_6` with `(r + p) mod m == k`, uniform over the `6 / m`
+/// such values. Uniform on `Z_6` and independent of `k` when `r` is uniform.
+fn partner(rng: &mut ChaCha8Rng, k: u64, r: u64, m: u64) -> u64 {
+    (k + m - r % m) % m + m * rng.random_range(0..M / m)
+}
 pub const ATOMS_PER_TRAJECTORY: usize = 10;
 
 /// Surface aliases: `WORDS_A[g]` are three interchangeable words for group `g`.
@@ -89,7 +103,7 @@ pub fn generate(seed: u64, prefix: &str, trajectories: usize) -> (Vec<Shadow>, V
     let mut shadows = Vec::with_capacity(trajectories * ATOMS_PER_TRAJECTORY);
     let mut truths = Vec::with_capacity(trajectories * ATOMS_PER_TRAJECTORY);
     for t in 0..trajectories {
-        let k: [u64; 5] = std::array::from_fn(|_| rng.random_range(0..M));
+        let k: [u64; 5] = std::array::from_fn(|j| rng.random_range(0..MODULI[j]));
         let group = format!("{prefix}-traj-{t:05}");
         for i in 0..ATOMS_PER_TRAJECTORY {
             let id = format!("{prefix}-a{t:05}-{i:02}");
@@ -97,14 +111,14 @@ pub fn generate(seed: u64, prefix: &str, trajectories: usize) -> (Vec<Shadow>, V
             let a = [
                 r[0],
                 r[1],
-                (k[2] + M - r[2]) % M,
+                partner(&mut rng, k[2], r[2], MODULI[2]),
                 r[4],
                 (r[4] + M - k[4]) % M,
             ];
             let graph = [
-                (k[0] + M - r[0]) % M,
-                (k[1] + M - r[1]) % M,
-                (k[3] + M - r[3]) % M,
+                partner(&mut rng, k[0], r[0], MODULI[0]),
+                partner(&mut rng, k[1], r[1], MODULI[1]),
+                partner(&mut rng, k[3], r[3], MODULI[3]),
                 rng.random_range(0..M),
             ];
             let mut table = [0.0f64; 8];
