@@ -26,15 +26,15 @@ def gather(name, store, data, run, bin_dir):
     events, shots, cum = [], 0, {}
     for e in ledger:
         p, kind = e["payload"], e["kind"]
-        if kind == "eval_certify_shot" or kind == "EvalCertifyShot":
+        if kind == "eval_certify_shot":
             shots += 1
         ev = {"seq": e["seq"], "kind": kind, "subject": e["subject"], "shots": shots, "hash": e["hash"][:12]}
-        if "Result" in kind or kind == "eval_certify_result":
+        if kind == "eval_certify_result" and "result" in p:
             r = p["result"]
             track = r.get("track", "")
             ev.update(verdict=r["verdict"], track=track, on=[a.split(" ")[0] for a in r["admitted_on"]], gain=r["outcome"]["gain"]["lower"] if "gain" in r["outcome"] else None,
                       id_gain=r["identity"]["gain"]["lower"] if "gain" in r.get("identity", {}) else None, reason=r["reason"][:140])
-        elif "Screen" in kind or kind == "design_screen":
+        elif kind == "design_screen" and isinstance(p.get("result"), dict) and "status" in p["result"]:
             ev.update(status=p["result"]["status"])
         elif e["subject"] == "panel-frozen":
             ev.update(panel=p["counts"], bits=p["sufficiency_after"]["certified_bits"], entropy=p["sufficiency_after"]["eval_entropy_bits"], id_bits=p["sufficiency_after"]["identity_bits"]["mean"])
