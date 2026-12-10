@@ -506,10 +506,13 @@ fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
             let mut reading_files = 0usize;
             let mut bad_files: Vec<String> = Vec::new();
             for s in &sources {
-                if let Source::Embedding { file, sha256, .. } = s {
+                if let Source::Embedding { file, sha256, ids_file, ids_sha256, .. } = s {
                     reading_files += 1;
                     if sha256_of(&dir.join(file)).ok().as_deref() != Some(sha256.as_str()) {
                         bad_files.push(file.clone());
+                    }
+                    if ids_sha256.as_ref().is_some_and(|h| sha256_of(&dir.join(ids_file)).ok().as_deref() != Some(h.as_str())) {
+                        bad_files.push(ids_file.clone());
                     }
                 }
             }

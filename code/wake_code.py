@@ -3,7 +3,10 @@ functions; each is run in the sandbox over every atom, twice, and frozen as
 an instrument only if it runs clean, is deterministic and is not constant.
 
 The model sees Design-Train only: a few patches with their labels, the class
-names, and what the measurement said about earlier candidates.
+names, pairs the current panel cannot tell apart (CollisionMiner), and what
+the measurement said about earlier candidates. With --trace, a feature also
+receives the pre-patch trace and replay measurements of its atom (ruling D19)
+and may call earlier admitted features as helper_k.
 One invocation is one generation. The proposer is unloaded before it exits.
 """
 import argparse
@@ -41,6 +44,35 @@ def feature(pre: str, post: str) -> list:
 """
 
 
+TASK_TRACE = """A record is a candidate patch to one Python function: `pre` is the function's source before the patch, `post` after it. The patch is a single small edit.
+Each patch was run against the project's hidden test suite. Its label says what happened:
+{classes}
+The label has three parts: does any test fail; which kind of exception the failing tests raise; how many tests fail (1, 2-5, 6+).
+
+Besides the two source strings a feature gets `trace`, a dict measured WITHOUT running any test on the patched code:
+  tests_in_suite, tests_reaching_function, tests_reaching_patched_statement, test_files_reaching_patched_statement,
+  patched_statement_executions, patched_statement_line, patched_statement_is_last (bool),
+  function_statements, function_statements_run, function_calls, function_calls_from_outside_package,
+  tests_where_exception_passed_through_function: dict kind -> count (kinds: assert, type, key, stop, other),
+  replay_calls: how many recorded calls of the function were replayed on the patched function,
+  replay: dict outcome -> count over those calls (same, diff, assert, type, key, other, timeout, newly_ok),
+  entry_tests: how many tests reaching the patched statement had their calls into the package replayed on the patched code,
+  entry: dict outcome -> count over those tests (same keys as replay).
+Example: {example_trace}
+
+Write {n} DIFFERENT feature functions that help tell the outcomes apart. The best ones COMBINE sources: what the edit is (from pre/post) with
+how the suite uses the code (from trace). For example: an estimate of how many tests will fail; whether a changed value can reach a caller;
+which exception type the edit makes likely given what replay saw. ast, re, math, difflib, collections, itertools, tokenize and io are already imported.
+No files, no network, no randomness, no clock.
+{helpers}
+Format, exactly, for each function:
+### FEATURE
+def feature(pre: str, post: str, trace: dict) -> list:
+    ...
+    return [a, b, ...]   # 1 to 6 floats, the same count for every record
+"""
+
+
 def chat(port, messages, seed, temperature=0.5, max_tokens=2200):
     body = json.dumps({"messages": messages, "temperature": temperature, "seed": seed, "max_tokens": max_tokens}).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body, headers={"Content-Type": "application/json"})
@@ -70,11 +102,14 @@ def functions(text):
     return out
 
 
-def sandbox(image, cand_path, stdin, timeout=600):
+def sandbox(image, cand_path, stdin, timeout=900, helpers=()):
     cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=64m",
            # The image holds the packages' test suites under /corpus; a candidate must not be able to read them. An empty mount hides them.
            "--tmpfs", "/corpus:ro,size=4k", "--cpus", "1", "--memory", "1g", "--pids-limit", "64",
-           "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", "-v", f"{cand_path}:/cand.py:ro", image, "python", "/tools/llm_feature_runner.py", "/cand.py"]
+           "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", "-v", f"{cand_path}:/cand.py:ro"]
+    for i, h in enumerate(helpers):
+        cmd += ["-v", f"{os.path.abspath(h)}:/helper_{i}.py:ro"]
+    cmd += [image, "python", "/tools/llm_feature_runner.py", "/cand.py", *[f"/helper_{i}.py" for i in range(len(helpers))]]
     try:
         p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -102,6 +137,10 @@ def main():
     ap.add_argument("--generation", type=int, required=True)
     ap.add_argument("--calls", type=int, default=4)
     ap.add_argument("--per-call", type=int, default=3)
+    ap.add_argument("--trace", help="directory make_trace.py wrote; features then take (pre, post, trace)")
+    ap.add_argument("--collisions", help="CollisionMiner output; 10 of its pairs are shown to the model")
+    ap.add_argument("--context", type=int, default=12288)
+    ap.add_argument("--need-mib", type=int, default=7000)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=20261210)
     ap.add_argument("--port", type=int, default=9979)
@@ -121,8 +160,17 @@ def main():
             label[a["id"]] = a["y"]
     visible = [a for a in atoms if a["id"] in train]
     rng = random.Random(args.seed + args.generation)
+    trace_of = {}
+    if args.trace:
+        import trace_features as tfeat
+        entries, replay, entry = tfeat.load(args.trace)
+        gone = [a["id"] for a in atoms if a["id"] not in entries or a["id"] not in replay or a["id"] not in entry]
+        if gone:
+            raise SystemExit(f"{len(gone)} atoms lack a trace or replay record; run code/make_trace.py to the end first")
+        trace_of = {a["id"]: tfeat.facts(entries[a["id"]], replay[a["id"]], entry[a["id"]]) for a in atoms}
     prior = []
     code_of = {}
+    helper_names = []
     for d in args.prior_proposals:
         for f in sorted(os.listdir(d)):
             if f.endswith(".py"):
@@ -133,11 +181,27 @@ def main():
         for r in rep.get("certification", []):
             prior.append((r["verdict"] + (" on " + "; ".join(x.split(" ")[0] for x in r["admitted_on"]) if r["admitted_on"] else ""), r["name"]))
             done.add(r["name"])
+            if r["verdict"] == "ADMITTED" and r["name"] in code_of and r["name"] not in helper_names:
+                helper_names.append(r["name"])
         prior += [(r["status"], r["name"]) for r in rep.get("design_screen", []) if r["name"] not in done]
     os.makedirs(os.path.join(args.out, "proposals"), exist_ok=True)
-    subprocess.run([f"{args.bin_dir}/autosense", "gpu-preflight", "--need-mib", "7000"], check=True, stdout=subprocess.DEVNULL)
+    # Earlier admitted features, frozen beside this generation so its candidates can call them.
+    helper_paths = []
+    for i, name in enumerate(helper_names):
+        hp = os.path.join(args.out, f"helper_{i}.py")
+        open(hp, "w").write(code_of[name])
+        os.chmod(hp, 0o644)
+        helper_paths.append(hp)
+    by_id = {a["id"]: a for a in visible}
+    pairs = []
+    if args.collisions:
+        col = json.load(open(args.collisions))
+        # Only pairs wholly inside Design-Train with different labels, strongest collisions first.
+        usable = [c for c in col["collisions"] if c["a"] in by_id and c["b"] in by_id and c["y_a"] != c["y_b"]]
+        pairs = sorted(usable, key=lambda c: -(c["surprise_a_bits"] + c["surprise_b_bits"]))
+    subprocess.run([f"{args.bin_dir}/autosense", "gpu-preflight", "--need-mib", str(args.need_mib)], check=True, stdout=subprocess.DEVNULL)
     log = open(os.path.join(args.out, "llama-server.log"), "w")
-    server = subprocess.Popen([args.server, "-m", args.model, "--port", str(args.port), "--host", "127.0.0.1", "-ngl", "99", "-c", "12288", "--seed", str(args.seed)], stdout=log, stderr=subprocess.STDOUT)
+    server = subprocess.Popen([args.server, "-m", args.model, "--port", str(args.port), "--host", "127.0.0.1", "-ngl", "99", "-c", str(args.context), "--seed", str(args.seed)], stdout=log, stderr=subprocess.STDOUT)
     raw, prompts, loaded = [], [], 0
     try:
         for _ in range(300):
@@ -150,11 +214,26 @@ def main():
             raise SystemExit("llama-server did not become healthy")
         loaded = gpu_used_by(server.pid)
         classes = "\n".join(f"  {i}: {c}" for i, c in enumerate(manifest["classes"]))
+        show_trace = lambda a: ("trace: " + json.dumps(trace_of[a["id"]], separators=(",", ":"))) if trace_of else ""
+        helper_text = ""
+        if helper_paths:
+            helper_text = "Earlier admitted features are callable: " + ", ".join(f"helper_{i}(pre, post, trace) -> list" for i in range(len(helper_paths))) + ". Their code is shown below. Build on them.\n"
         for call in range(args.calls):
-            shown = rng.sample(visible, 8)
-            lines = [TASK.format(classes=classes, n=args.per_call), "Examples (label, then the patch as a diff):"]
+            shown = rng.sample(visible, 4 if pairs else 8)
+            head = TASK_TRACE.format(classes=classes, n=args.per_call, example_trace=json.dumps(trace_of[shown[0]["id"]], separators=(",", ":")), helpers=helper_text) if trace_of \
+                else TASK.format(classes=classes, n=args.per_call)
+            lines = [head, "Examples (label, then the patch as a diff):"]
             for a in shown:
-                lines += [f"label {label[a['id']]} ({manifest['classes'][label[a['id']]]}):", diff(a), ""]
+                lines += [f"label {label[a['id']]} ({manifest['classes'][label[a['id']]]}):", diff(a, 600), show_trace(a), ""]
+            if pairs:
+                lines.append("Pairs the CURRENT instruments read as nearly the same although their labels differ. A good new feature separates them:")
+                for c in pairs[10 * call:10 * call + 10] or pairs[:10]:
+                    for side in ("a", "b"):
+                        a = by_id[c[side]]
+                        lines += [f"pair item {side.upper()}, label {label[a['id']]} ({manifest['classes'][label[a['id']]]}):", diff(a, 400), show_trace(a)]
+                    lines.append("")
+            for i, name in enumerate(helper_names):
+                lines += [f"--- helper_{i} (admitted):", code_of[name][:700]]
             if prior:
                 lines.append("Earlier feature functions and what the measurement said (write something different; build on what was admitted):")
                 for status, name in prior[-10:]:
@@ -182,8 +261,9 @@ def main():
     props = os.path.join(args.out, "proposals")
     with open(os.path.join(props, "ids.txt"), "w") as f:
         f.write("\n".join(a["id"] for a in atoms) + "\n")
-    feed = "".join(json.dumps({"pre": a["pre"], "post": a["post"]}) + "\n" for a in atoms)
-    head = "".join(json.dumps({"pre": a["pre"], "post": a["post"]}) + "\n" for a in atoms[:PROBE_ROWS])
+    row = lambda a: json.dumps({"pre": a["pre"], "post": a["post"], **({"trace": trace_of[a["id"]]} if trace_of else {})}) + "\n"
+    feed = "".join(row(a) for a in atoms)
+    head = "".join(row(a) for a in atoms[:PROBE_ROWS])
     accepted, rejected, seen = [], [], set()
     image_id = subprocess.check_output(["docker", "image", "inspect", args.image, "--format", "{{.Id}}"], text=True).strip()
     for src in raw:
@@ -194,8 +274,8 @@ def main():
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, dir=args.out) as tf:
             tf.write(src + "\n")
         os.chmod(tf.name, 0o644)
-        rows, err = sandbox(args.image, tf.name, feed)
-        again, err2 = (None, None) if err else sandbox(args.image, tf.name, head)
+        rows, err = sandbox(args.image, tf.name, feed, helpers=helper_paths)
+        again, err2 = (None, None) if err else sandbox(args.image, tf.name, head, helpers=helper_paths)
         os.unlink(tf.name)
         err = err or err2
         if not err:
@@ -209,6 +289,13 @@ def main():
         if err:
             rejected.append({"name": name, "status": "COMPILE_REJECTED", "reason": err})
             continue
+        # A candidate that calls helpers is frozen with them inlined, so it stands alone in later generations.
+        if helper_paths and "helper_" in src:
+            parts = []
+            for i, h in enumerate(helper_paths):
+                parts.append(re.sub(r"^def feature\(", f"def _helper_{i}_raw(", open(h).read(), flags=re.M).rstrip())
+                parts.append(f"def helper_{i}(pre, post, trace=None):\n    return _helper_{i}_raw(*(pre, post, trace or {{}})[:_helper_{i}_raw.__code__.co_argcount])")
+            src = "\n\n\n".join(parts) + "\n\n\n" + src
         open(os.path.join(props, name + ".py"), "w").write(src + "\n")
         write_reading(props, name, arr, arm="local-llm", track="local-llm", signal_kind="deterministic_transform", model_sha256=actual, determinism=(digest(arr), digest(np.array(again, dtype=np.float32))),
                       extra={"generation": args.generation, "prompt_sha256": prompt_sha, "source_sha256": hashlib.sha256(src.encode()).hexdigest(), "sandbox_image": image_id})

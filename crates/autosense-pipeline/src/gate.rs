@@ -2,9 +2,10 @@
 //! the same code path, and the three-way verdict of bits paper Eq. (51).
 //!
 //! ```text
-//! ADMITTED      gate usable and L >= delta
-//! NOT_ADMITTED  gate usable and U <  delta
-//! UNDERPOWERED  otherwise
+//! ADMITTED        gate usable and L >= delta
+//! NOT_ADMITTED    gate usable and U <  delta
+//! CONTROL_FAILED  a control did not behave: the gate measured nothing
+//! UNDERPOWERED    otherwise (interval straddles delta, or a fit did not converge)
 //! ```
 //!
 //! The gate is usable only if every known-zero control has a lower bound below
@@ -16,7 +17,7 @@
 //! copy, negation, doubling, rotation, `sin(3a)`; plus independent Gaussian
 //! noise and an independent per-row categorical.
 
-use crate::anchors::{IdentitySide, Outcome, identity_gain};
+use crate::anchors::{IdentitySide, Outcome, identity_gain_checked};
 use autosense::contract::DELTA_BITS;
 use autosense::error::Result;
 use autosense_assay::boot::Interval;
@@ -43,6 +44,10 @@ pub enum Verdict {
     Admitted,
     NotAdmitted,
     Underpowered,
+    /// A known-zero control showed signal, or a planted control was not seen.
+    /// Until 2026-12 this was reported as `UNDERPOWERED`; records written
+    /// before then keep that label.
+    ControlFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,14 +113,15 @@ fn conclude(gain: &Interval, controls: &[Control], unconverged: usize) -> (bool,
     let zero_failed = controls.iter().any(|c| !c.pass && c.expect == Expect::Zero);
     let usable = failed.is_empty() && unconverged == 0;
     if !usable {
-        let why = if unconverged > 0 {
-            format!("{unconverged} fits did not converge")
-        } else if zero_failed {
+        if failed.is_empty() {
+            return (false, Verdict::Underpowered, format!("{unconverged} fits did not converge"));
+        }
+        let why = if zero_failed {
             format!("ERR_FAILED_KNOWN_ZERO: controls failed: {}", failed.join(", "))
         } else {
             format!("gate could not see its planted control: {}", failed.join(", "))
         };
-        return (false, Verdict::Underpowered, why);
+        return (false, Verdict::ControlFailed, why);
     }
     if gain.lower >= DELTA_BITS {
         (true, Verdict::Admitted, format!("lower bound {:.4} >= {DELTA_BITS}", gain.lower))
@@ -334,31 +340,32 @@ pub fn assay_identity(
     let (mut f, mut e) = (fit.problem(&mats), eval.problem(&mats));
     let base: Vec<usize> = (0..p).collect();
     let with_c: Vec<usize> = (0..=p).collect();
-    let gain = identity_gain(&f, &e, &base, &with_c)?;
+    let mut unconverged = 0;
+    let mut measure = |f: &Identity, e: &Identity, base: &[usize], joint: &[usize]| -> Result<Interval> {
+        let (iv, u) = identity_gain_checked(f, e, base, joint)?;
+        unconverged += u;
+        Ok(iv)
+    };
+    let gain = measure(&f, &e, &base, &with_c)?;
     let mut controls = Vec::new();
     for (z, (name, _)) in zeros.iter().enumerate() {
         let mut joint = with_c.clone();
         joint.push(p + 1 + z);
-        controls.push(control(name, Expect::Zero, None, &identity_gain(&f, &e, &with_c, &joint)?));
+        controls.push(control(name, Expect::Zero, None, &measure(&f, &e, &with_c, &joint)?));
     }
     let lens_ix = p + 1 + zeros.len();
-    controls.push(control("random_lens", Expect::Zero, None, &identity_gain(&f, &e, &[], &[lens_ix])?));
-    controls.push(control(
-        "label_permutation",
-        Expect::Zero,
-        None,
-        &identity_gain(&shuffled_truth(&f, seed ^ 0xBEEF), &shuffled_truth(&e, seed ^ 0xFEED), &[], &[p])?,
-    ));
+    controls.push(control("random_lens", Expect::Zero, None, &measure(&f, &e, &[], &[lens_ix])?));
+    controls.push(control("label_permutation", Expect::Zero, None, &measure(&shuffled_truth(&f, seed ^ 0xBEEF), &shuffled_truth(&e, seed ^ 0xFEED), &[], &[p])?));
     for (label, d, t) in [("weak", PLANTED_WEAK_D, truth.weak_bits), ("strong", PLANTED_STRONG_D, truth.strong_bits)] {
         f.sims.push(planted_sims(fit, d, seed ^ d.to_bits()));
         e.sims.push(planted_sims(eval, d, seed ^ d.to_bits() ^ 1));
         let ix = f.sims.len() - 1;
-        controls.push(control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(t), &identity_gain(&f, &e, &[], &[ix])?));
+        controls.push(control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(t), &measure(&f, &e, &[], &[ix])?));
         let mut joint = base.clone();
         joint.push(ix);
-        controls.push(control(&format!("planted:{label}:conditional"), Expect::Positive, None, &identity_gain(&f, &e, &base, &joint)?));
+        controls.push(control(&format!("planted:{label}:conditional"), Expect::Positive, None, &measure(&f, &e, &base, &joint)?));
     }
-    let (gate_usable, verdict, reason) = conclude(&gain, &controls, 0);
+    let (gate_usable, verdict, reason) = conclude(&gain, &controls, unconverged);
     Ok(AnchorReport {
         train_fit_bits: None,
         fingerprint_detected: false,
@@ -371,6 +378,6 @@ pub fn assay_identity(
         gate_usable,
         verdict,
         reason,
-        unconverged_fits: 0,
+        unconverged_fits: unconverged,
     })
 }

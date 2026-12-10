@@ -192,12 +192,27 @@ fn solve(h: &[f64], g: &[f64]) -> Option<Vec<f64>> {
 /// another near 0.5 it stopped far from the optimum, so a panel with an added
 /// instrument scored BELOW the panel without it.
 pub fn fit_weights(p: &Identity, which: &[usize], ridge: f64) -> Vec<f64> {
+    fit_weights_checked(p, which, ridge, MAX_ITER).0
+}
+
+/// Newton steps allowed before a fit is called unconverged.
+pub const MAX_ITER: usize = 200;
+/// A fit has converged when the Newton decrement (the gain a full step
+/// promises, in nats) is at or below this.
+pub const CONVERGED_DECREMENT: f64 = 1e-6;
+
+/// The weights, and whether the ascent reached a stationary point: it stopped
+/// because the Newton decrement fell to `CONVERGED_DECREMENT` or below, not
+/// because it ran out of steps or the line search found no improving step
+/// while a larger gain was still promised.
+pub fn fit_weights_checked(p: &Identity, which: &[usize], ridge: f64, max_iter: usize) -> (Vec<f64>, bool) {
     let mut w = vec![0.0; which.len()];
     if which.is_empty() {
-        return w;
+        return (w, true);
     }
     let (mut f, mut g, mut h) = objective(p, which, &w, ridge);
-    for _ in 0..200 {
+    let mut last = f64::INFINITY;
+    for _ in 0..max_iter {
         // Levenberg damping keeps the step defined where the posterior has
         // collapsed and the curvature is nearly zero.
         let k = w.len();
@@ -205,6 +220,7 @@ pub fn fit_weights(p: &Identity, which: &[usize], ridge: f64) -> Vec<f64> {
         (0..k).for_each(|a| damped[a * k + a] += 1e-9);
         let step = solve(&damped, &g).unwrap_or_else(|| g.clone());
         let decrement: f64 = step.iter().zip(&g).map(|(a, b)| a * b).sum();
+        last = decrement;
         if decrement <= 1e-12 {
             break;
         }
@@ -223,8 +239,17 @@ pub fn fit_weights(p: &Identity, which: &[usize], ridge: f64) -> Vec<f64> {
         if !moved {
             break;
         }
+        last = f64::INFINITY;
     }
-    w
+    if last.is_infinite() {
+        // The loop ended on a step that moved: measure where it stopped.
+        let k = w.len();
+        let mut damped = h.clone();
+        (0..k).for_each(|a| damped[a * k + a] += 1e-9);
+        let step = solve(&damped, &g).unwrap_or_else(|| g.clone());
+        last = step.iter().zip(&g).map(|(a, b)| a * b).sum();
+    }
+    (w, last <= CONVERGED_DECREMENT)
 }
 
 /// Only large enough to keep the objective strictly concave. A ridge of 1e-3
@@ -238,6 +263,19 @@ pub const RIDGE: f64 = 1e-6;
 /// Per-query bits of the panel `which` on `eval`, weights fitted on `train`.
 pub fn panel_rows(train: &Identity, eval: &Identity, which: &[usize]) -> Vec<f64> {
     bound_rows(eval, which, &fit_weights(train, which, RIDGE))
+}
+
+/// `panel_rows`, with the number of weight fits (0 or 1) that did not converge.
+pub fn panel_rows_checked(train: &Identity, eval: &Identity, which: &[usize]) -> (Vec<f64>, usize) {
+    let (w, ok) = fit_weights_checked(train, which, RIDGE, MAX_ITER);
+    (bound_rows(eval, which, &w), usize::from(!ok))
+}
+
+/// `gain_rows`, with the number of weight fits (0 to 2) that did not converge.
+pub fn gain_rows_checked(train: &Identity, eval: &Identity, base: &[usize], joint: &[usize]) -> (Vec<f64>, usize) {
+    let (b, ub) = panel_rows_checked(train, eval, base);
+    let (j, uj) = panel_rows_checked(train, eval, joint);
+    (j.iter().zip(&b).map(|(j, b)| j - b).collect(), ub + uj)
 }
 
 /// Per-query gain of `joint` over `base` on `eval`, weights fitted on `train`.

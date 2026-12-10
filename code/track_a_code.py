@@ -10,6 +10,11 @@ VIEW of readings that already exist (computed without labels):
     syntax  diff_size, token_hist_delta, ast_hist_delta
     text    bge_small__diff
     all     the four views side by side
+  and, when the trace readings exist:
+    trace      fn_reach, site_reach, call_profile, test_set   how the unpatched suite uses the code
+    replay     replay_kind, replay_breadth, entry_kind, entry_breadth
+    noreplay   trace + static            (nothing in it ran patched code)
+    behaviour  trace + replay + static
 
 input -> standardise (Design-Train mean/std) -> 64 tanh -> 8 tanh -> 12 logits,
 trained by cross-entropy on the diagnostic label of Design-Train patches. The
@@ -41,6 +46,13 @@ VIEWS = {
     "text": [("syntax", "bge_small__diff")],
 }
 VIEWS["all"] = [p for v in ("exec", "static", "syntax", "text") for p in VIEWS[v]]
+# Views over the pre-patch trace and the replays (ruling D19), used only when those readings exist.
+TRACE_VIEWS = {
+    "trace": [("senses_a", n) for n in ("fn_reach", "site_reach", "call_profile", "test_set")],
+    "replay": [("senses_a", n) for n in ("replay_kind", "replay_breadth", "entry_kind", "entry_breadth")],
+}
+TRACE_VIEWS["noreplay"] = TRACE_VIEWS["trace"] + VIEWS["static"]
+TRACE_VIEWS["behaviour"] = TRACE_VIEWS["trace"] + TRACE_VIEWS["replay"] + VIEWS["static"]
 HIDDEN, DIM, EPOCHS, PATIENCE, BATCH, LR, DECAY, DROPOUT, SEED = 64, 8, 300, 20, 256, 1e-3, 1e-2, 0.2, 20261210
 
 
@@ -135,7 +147,10 @@ def main():
     with open(os.path.join(args.out, "ids.txt"), "w") as f:
         f.write("\n".join(ids) + "\n")
     report = []
-    for view, parts in VIEWS.items():
+    views = dict(VIEWS)
+    if os.path.exists(os.path.join(args.run, "senses_a", "site_reach.json")):
+        views.update(TRACE_VIEWS)
+    for view, parts in views.items():
         raw = np.concatenate([load(args.run, ids, w, n) for w, n in parts], axis=1)
         mean, std = raw[fit].mean(axis=0), raw[fit].std(axis=0)
         x = ((raw - mean) / np.where(std > 1e-9, std, 1.0)).astype(np.float32)

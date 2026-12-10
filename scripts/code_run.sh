@@ -7,11 +7,14 @@
 #   sleep A   assay the instruments in run/senses_A into panel arm3a
 #   tracka    learned encoders over the existing readings, into run/senses_t (then: sleep t)
 #   trackc G  G generations of the local-model proposer into panel arm3b
+#   trace     the unpatched suite's trace and both replays, then their readings into run/senses_a (ruling D19),
+#             and run/senses_n: the same candidates without any reading that runs patched code
 set -euo pipefail
-# Environment: DS (dataset name), RAWDIR (raw oracle record), PKG_ARGS (e.g. "--only a b" or "--exclude a b").
-D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=autosense-code-oracle:v2
+# Environment: DS (dataset name), RAWDIR (raw oracle record), PKG_ARGS (e.g. "--only a b" or "--exclude a b"),
+# IMAGE, MODEL, MODEL_SHA, LLM_MIB, LLM_CTX (proposer), PANEL and REPORT (sleep: where the panel and its report go).
+D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=${IMAGE:-autosense-code-oracle:v2}
 BIN=target/release; C=(--store "$STORE" --data "$DATA" --dataset "$D")
-MODEL=var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf; MODEL_SHA=509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c
+MODEL=${MODEL:-var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf}; MODEL_SHA=${MODEL_SHA:-509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c}
 SERVER=/home/croyse/astrolabe-dlm/qwen4/build/bin/llama-server
 export HF_HOME=$PWD/var/hf HF_HUB_OFFLINE=1
 mkdir -p "$RUN"
@@ -54,11 +57,32 @@ baseline)
   $BIN/autosense-run mine-collisions "${C[@]}" --panel "$RUN/syntax" --out "$RUN/collisions.json" | cut -c1-400; echo
   ;;
 sleep)
-  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "$RUN/panel/arm3a.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3a_$2.json"; echo
+  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "${PANEL:-$RUN/panel/arm3a.json}" --planted-truth "$RUN/planted_truth.json" --report "${REPORT:-$RUN/sleep_arm3a_$2.json}"; echo
+  ;;
+trace)
+  source .venv/bin/activate
+  for st in trace replay entry; do python code/make_trace.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$DATA/trace" --stage $st --workers "${WORKERS:-14}"; done
+  python code/make_senses.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$RUN/senses_a" --family trace --trace "$DATA/trace" --workers "${WORKERS:-14}"
+  # The no-replay candidate set: everything in senses_a except readings that run patched code.
+  mkdir -p "$RUN/senses_n"; cp "$RUN/senses_a/ids.txt" "$RUN/senses_n/"
+  for j in "$RUN"/senses_a/*.json; do
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["source"]; sys.exit(0 if s["track"] in ("differential-replay","sandboxed-execution") else 1)' "$j" && continue
+    n=$(basename "$j" .json); cp "$j" "$RUN/senses_a/$n.f32" "$RUN/senses_n/"
+  done
+  ls "$RUN/senses_n" | xargs echo
   ;;
 tracka)
   source .venv/bin/activate
   python code/track_a_code.py "${C[@]}" --run "$RUN" --out "$RUN/senses_t"; echo
+  # For the no-replay panel: the encoders none of whose inputs ran patched code.
+  if [ -d "$RUN/senses_n" ]; then
+    mkdir -p "$RUN/senses_tn"; cp "$RUN/senses_t/ids.txt" "$RUN/senses_tn/"
+    for j in "$RUN"/senses_t/learned_*.json; do
+      python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); bad={"replay_kind","replay_breadth","entry_kind","entry_breadth","exec_diff","doctest"}; sys.exit(0 if bad & set(b["inputs"]) else 1)' "$j" && continue
+      n=$(basename "$j" .json); cp "$j" "$RUN/senses_t/$n.f32" "$RUN/senses_tn/"
+    done
+    ls "$RUN/senses_tn" | xargs echo
+  fi
   ;;
 trackc)
   source .venv/bin/activate
@@ -66,6 +90,7 @@ trackc)
     prior=(); props=()
     for p in $(seq 0 $((g - 1))); do prior+=("$RUN/sleep_arm3b_g$p.json"); props+=("$RUN/llm/gen_$p/proposals"); done
     extra=(); [ ${#prior[@]} -gt 0 ] && extra=(--prior "${prior[@]}" --prior-proposals "${props[@]}")
+    [ -d "$DATA/trace" ] && extra+=(--trace "$DATA/trace" --collisions "$RUN/collisions.json" --calls 8 --per-call 4 --context "${LLM_CTX:-16384}" --need-mib "${LLM_MIB:-7000}")
     python code/wake_code.py "${C[@]}" --image $IMAGE --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --generation "$g" --out "$RUN/llm/gen_$g" "${extra[@]}" | tee "$RUN/wake_arm3b_g$g.json" | cut -c1-700; echo
     $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" | cut -c1-500; echo
   done
@@ -76,10 +101,11 @@ kernel|gate|dryrun|arm1try|sealed)
   ARMS="arm2=$RUN/syntax:unadmitted"
   [ -f "$RUN/panel/arm3a.json" ] && ARMS="arm3a=$RUN/panel/arm3a.json,$ARMS"
   [ -f "$RUN/panel_b/arm3b.json" ] && ARMS="$ARMS,arm3b=$RUN/panel_b/arm3b.json"
+  [ -f "$RUN/panel_n/arm3a_noreplay.json" ] && ARMS="$ARMS,arm3a_noreplay=$RUN/panel_n/arm3a_noreplay.json"
   ARM1=". .venv/bin/activate; python code/arm1_code.py --store $STORE --data $DATA --dataset $D --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER"
   case "$1" in
-  kernel) for p in panel/arm3a panel_b/arm3b; do [ -f "$RUN/$p.json" ] && { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
-  gate) for p in panel/arm3a panel_b/arm3b; do [ -f "$RUN/$p.json" ] && { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
+  kernel) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
+  gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
   arm1try)
     $BIN/autosense read-split --store "$STORE" --dataset "$D" --role proposer --split design-train | python3 -c 'import json,sys; [print(json.dumps({"id": i})) for i in json.load(sys.stdin)["ids"][:int(sys.argv[1])]]' "${2:-12}" > "$RUN/arm1_try_queries.jsonl"

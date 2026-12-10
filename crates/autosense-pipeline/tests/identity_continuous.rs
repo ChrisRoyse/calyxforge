@@ -34,6 +34,7 @@ fn run(label: &str, dims: usize, noise: f64, key: impl Fn(&[u64; 5]) -> usize, m
     let failed: Vec<&str> = r.controls.iter().filter(|c| c.expect == Expect::Zero && !c.pass).map(|c| c.name.as_str()).collect();
     assert!(failed.is_empty(), "{label}: known-zero controls failed: {failed:?}");
     assert_eq!(r.verdict, Verdict::Admitted, "{}", r.reason);
+    assert_eq!(r.unconverged_fits, 0, "{label}: identity weight fits that did not converge");
     assert!(r.gain.upper <= max_bits + 0.05, "{label}: reads more than the key can carry");
 }
 

@@ -32,6 +32,10 @@ pub enum Source {
         sha256: String,
         model_sha256: String,
         determinism: [String; 2],
+        /// SHA-256 of `ids_file`. Absent in records written before 2026-12;
+        /// when present, a reading whose row order file has changed is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids_sha256: Option<String>,
     },
 }
 
@@ -74,7 +78,7 @@ impl Source {
     pub fn reading(&self, cohort: &Cohort, base: &Path) -> Result<Mat> {
         let m = match self {
             Source::Dsl { spec } => spec.reading(&cohort.atoms),
-            Source::Embedding { file, ids_file, cols, sha256, determinism, name, .. } => {
+            Source::Embedding { file, ids_file, cols, sha256, determinism, name, ids_sha256, .. } => {
                 let bad = |m: String| Refusal::new(Code::ErrSyntaxOrSandbox, format!("candidate '{name}': {m}"), "re-emit the candidate");
                 if determinism[0] != determinism[1] {
                     return Err(Refusal::new(
@@ -88,6 +92,9 @@ impl Source {
                     return Err(Refusal::new(Code::ErrSealMismatch, format!("candidate '{name}': reading file does not match its pinned hash"), "do not use it"));
                 }
                 let ids = std::fs::read_to_string(base.join(ids_file)).map_err(|e| bad(e.to_string()))?;
+                if ids_sha256.as_ref().is_some_and(|h| hex::encode(Sha256::digest(ids.as_bytes())) != *h) {
+                    return Err(Refusal::new(Code::ErrSealMismatch, format!("candidate '{name}': ids file does not match its pinned hash"), "do not use it"));
+                }
                 let at: HashMap<&str, usize> = ids.lines().enumerate().map(|(i, id)| (id.trim(), i)).collect();
                 if bytes.len() != at.len() * cols * 4 {
                     return Err(bad("file size does not match ids x cols".into()));

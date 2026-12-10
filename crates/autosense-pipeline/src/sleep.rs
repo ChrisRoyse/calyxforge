@@ -110,7 +110,7 @@ pub struct CertRow {
     pub outcome: AnchorReport,
     pub identity: AnchorReport,
     pub redundancy: Vec<Redundancy>,
-    /// `ADMITTED`, `NOT_ADMITTED` or `UNDERPOWERED`.
+    /// `ADMITTED`, `NOT_ADMITTED`, `CONTROL_FAILED` or `UNDERPOWERED`.
     pub verdict: Verdict,
     pub admitted_on: Vec<String>,
     pub reason: String,
@@ -173,6 +173,8 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
             (Verdict::Underpowered, "redundancy interval spans rho_max".to_string())
         } else if out.verdict == Verdict::NotAdmitted && id.verdict == Verdict::NotAdmitted {
             (Verdict::NotAdmitted, format!("outcome: {}; identity: {}", out.reason, id.reason))
+        } else if out.verdict == Verdict::ControlFailed || id.verdict == Verdict::ControlFailed {
+            (Verdict::ControlFailed, format!("outcome: {}; identity: {}", out.reason, id.reason))
         } else {
             (Verdict::Underpowered, format!("outcome: {}; identity: {}", out.reason, id.reason))
         };

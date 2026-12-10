@@ -87,8 +87,10 @@ fn outcome_gate_gives_the_known_answers() {
     assert_ne!(rotated.verdict, Verdict::Admitted);
     assert!(rotated.gain.lower < 0.05);
     // With the outcome fully explained the planted controls cannot be seen,
-    // so the gate must say it has not measured, not that the candidate failed.
-    assert_eq!(rotated.verdict, Verdict::Underpowered, "{}", rotated.reason);
+    // so the gate must say it has not measured, not that the candidate failed,
+    // and not that more data would settle it.
+    assert_eq!(rotated.verdict, Verdict::ControlFailed, "{}", rotated.reason);
+    assert_eq!(serde_json::to_string(&rotated.verdict).unwrap(), "\"CONTROL_FAILED\"");
     assert!(!rotated.gate_usable);
 }
 

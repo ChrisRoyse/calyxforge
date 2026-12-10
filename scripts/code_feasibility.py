@@ -37,6 +37,12 @@ def bucket(n):
 
 def heldout_bits(X, y, folds, C=1.0):
     """X: dense float matrix or None (prior only). Returns (bits, prior_ce)."""
+    gain, prior_ce = heldout_rows(X, y, folds, C)
+    return float(gain.mean()), float(prior_ce.mean())
+
+
+def heldout_rows(X, y, folds, C=1.0):
+    """Per-atom held-out gain over the fold prior, and per-atom prior cross-entropy, in bits."""
     classes = np.unique(y)
     index = {c: i for i, c in enumerate(classes)}
     yi = np.array([index[c] for c in y])
@@ -59,7 +65,31 @@ def heldout_bits(X, y, folds, C=1.0):
         p = np.clip(p, 1e-6, None)
         p /= p.sum(axis=1, keepdims=True)
         gain[te] = prior_ce[te] + np.log2(p[np.arange(te.sum()), yi[te]])
-    return float(gain.mean()), float(prior_ce.mean())
+    return gain, prior_ce
+
+
+Z_ALPHA, Z_POWER, DELTA = 3.0902323, 0.8416212, 0.05   # one-sided 0.001; 80% power; the admission threshold
+
+
+def power(rows, group_index, eval_groups):
+    """From per-atom conditional gains: the cluster-bootstrap standard error at the observed number of
+    function groups, scaled to `eval_groups`, and the number of groups 80% power would need."""
+    rng = np.random.default_rng(20261210)
+    g = np.asarray(group_index)
+    n_g = g.max() + 1
+    sums, counts = np.bincount(g, weights=rows, minlength=n_g), np.bincount(g, minlength=n_g).astype(float)
+    means = []
+    for _ in range(2000):
+        pick = rng.integers(0, n_g, n_g)
+        means.append(sums[pick].sum() / counts[pick].sum())
+    se_obs = float(np.std(means))
+    mu = float(rows.mean())
+    se_eval = se_obs * (n_g / eval_groups) ** 0.5
+    need = None if mu <= DELTA else int(np.ceil(n_g * ((Z_ALPHA + Z_POWER) * se_obs / (mu - DELTA)) ** 2))
+    from statistics import NormalDist
+    return {"mean_gain_bits": round(mu, 4), "se_at_observed_groups": round(se_obs, 4), "observed_groups": int(n_g), "eval_groups": eval_groups,
+            "expected_lower_bound_at_eval_groups": round(mu - Z_ALPHA * se_eval, 4), "power_at_eval_groups": round(NormalDist().cdf((mu - DELTA) / se_eval - Z_ALPHA), 3) if se_eval > 0 else None,
+            "groups_for_80pct_power": need}
 
 
 def onehot(values):
@@ -73,6 +103,8 @@ def main():
     ap.add_argument("--senses", nargs="*", default=[], help="directories of <name>.f32/.json + ids.txt")
     ap.add_argument("--trace", default=None, help="trace features jsonl, if built")
     ap.add_argument("--skip-wide", action="store_true", help="leave out readings wider than 64 columns")
+    ap.add_argument("--eval-groups", type=int, default=400, help="function groups expected in the evaluation split (for the power table)")
+    ap.add_argument("--only-greedy", action="store_true", help="skip the per-input table")
     ap.add_argument("--greedy", type=int, default=0, help="forward selection of this many senses by conditional held-out bits on Y_diag")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -178,7 +210,7 @@ def main():
     for t, (tv, mask) in targets.items():
         b, prior = heldout_bits(None, np.asarray(tv)[mask], folds[mask])
         report["targets"][t] = {"atoms": int(mask.sum()), "prior_cross_entropy_bits": round(prior, 4)}
-    for k, X in feats.items():
+    for k, X in ({} if args.only_greedy else feats).items():
         row = {"input": k, "cols": int(X.shape[1])}
         for t, (tv, mask) in targets.items():
             b, _ = heldout_bits(X[mask], np.asarray(tv)[mask], folds[mask])
@@ -192,6 +224,9 @@ def main():
         # What the screen does, in miniature: each step adds the sense with the largest held-out gain given those chosen.
         pool = {k: v for k, v in sense_cols.items() if v.shape[1] <= 64}
         chosen, have, base_bits, steps = [], None, 0.0, []
+        gid = {g: k for k, g in enumerate(sorted(by_group))}
+        group_index = np.array([gid[group[i]] for i in ids])
+        prev_rows = np.zeros(n)
         for _ in range(args.greedy):
             best = None
             for k, v in pool.items():
@@ -206,6 +241,9 @@ def main():
             row = {"step": len(chosen) + 1, "sense": best[0], "joint_bits": round(best[1], 4), "gain_bits": round(best[1] - base_bits, 4)}
             for t, (tv, mask) in targets.items():
                 row[t] = round(heldout_bits(best[2][mask], np.asarray(tv)[mask], folds[mask])[0], 4)
+            now_rows, _ = heldout_rows(best[2], y, folds)
+            row["power"] = power(now_rows - prev_rows, group_index, args.eval_groups)
+            prev_rows = now_rows
             steps.append(row)
             print(json.dumps(row), flush=True)
             chosen.append(best[0])

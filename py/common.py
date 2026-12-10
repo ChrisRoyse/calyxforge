@@ -72,6 +72,9 @@ def write_reading(out_dir, name, arr, *, arm, track, signal_kind, model_sha256, 
         "kind": "embedding", "name": name, "track": track, "signal_kind": signal_kind,
         "file": f"{name}.f32", "ids_file": "ids.txt", "cols": int(arr.shape[1]),
         "sha256": sha256_file(path), "model_sha256": model_sha256, "determinism": list(determinism)}}
+    ids = os.path.join(out_dir, "ids.txt")
+    if os.path.exists(ids):
+        body["source"]["ids_sha256"] = sha256_file(ids)
     if extra:
         body.update(extra)
     with open(os.path.join(out_dir, f"{name}.json"), "w") as f:

@@ -100,6 +100,33 @@ def blocks(entry, rep, ent=None):
     return out
 
 
+def facts(entry, rep, ent=None):
+    """The same measurements as plain named numbers: what a model-written feature function receives as `trace`."""
+    fn, site, tests, pkg = entry
+    ok = fn["found"] and site.get("found", False)
+    reach = set(site["tests"]) if ok else set()
+    codes = [c for c in ((rep or {}).get("codes") or []) if c != "unusable"]
+    per_test = {}
+    for c, t in zip((ent or {}).get("codes") or [], (ent or {}).get("cap_test") or []):
+        if t in reach and c != "unusable":
+            per_test[t] = c if per_test.get(t, "same") == "same" else per_test[t]
+    count = lambda xs: {k: sum(1 for c in xs if c == k) for k in KINDS}
+    return {
+        "tests_in_suite": len(tests),
+        "tests_reaching_function": len(fn.get("tests", [])) if fn["found"] else 0,
+        "tests_reaching_patched_statement": len(reach),
+        "test_files_reaching_patched_statement": site.get("test_files", 0) if ok else 0,
+        "patched_statement_executions": site.get("hits", 0) if ok else 0,
+        "patched_statement_line": site.get("line", 0) if ok else 0,
+        "patched_statement_is_last": bool(site.get("is_last_statement", False)) if ok else False,
+        "function_statements": fn.get("statements", 0), "function_statements_run": fn.get("statements_run", 0),
+        "function_calls": fn.get("calls", 0), "function_calls_from_outside_package": fn.get("direct_calls", 0),
+        "tests_where_exception_passed_through_function": dict(fn.get("exception_tests", {})),
+        "replay_calls": len(codes), "replay": count(codes),
+        "entry_tests": len(per_test), "entry": count(per_test.values()),
+    }
+
+
 if __name__ == "__main__":
     import sys
     atoms, replay, entry = load(sys.argv[1])

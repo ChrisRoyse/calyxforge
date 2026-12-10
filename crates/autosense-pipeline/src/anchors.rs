@@ -183,3 +183,9 @@ impl IdentitySide {
 pub fn identity_gain(train: &Identity, eval: &Identity, base: &[usize], joint: &[usize]) -> Result<Interval> {
     interval(&identity::gain_rows(train, eval, base, joint), &eval.query_cluster)
 }
+
+/// `identity_gain`, with the number of weight fits that did not converge.
+pub fn identity_gain_checked(train: &Identity, eval: &Identity, base: &[usize], joint: &[usize]) -> Result<(Interval, usize)> {
+    let (rows, unconverged) = identity::gain_rows_checked(train, eval, base, joint);
+    Ok((interval(&rows, &eval.query_cluster)?, unconverged))
+}

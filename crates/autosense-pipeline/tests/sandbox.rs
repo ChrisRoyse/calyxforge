@@ -27,7 +27,30 @@ fn embedding(dir: &std::path::Path, values: &[f32], determinism: [&str; 2], lie_
         sha256: sha,
         model_sha256: "none".into(),
         determinism: [determinism[0].into(), determinism[1].into()],
+        ids_sha256: None,
     }
+}
+
+#[test]
+fn a_reading_whose_ids_file_changed_after_it_was_pinned_is_refused() {
+    // The ids file gives the row order. Swapping two lines moves every reading to another atom without touching the reading file.
+    let dir = tempfile::tempdir().unwrap();
+    let unpinned = embedding(dir.path(), &[1.0, 2.0, 3.0], ["aa", "aa"], false);
+    let text = serde_json::to_string(&unpinned).unwrap();
+    assert!(!text.contains("ids_sha256"), "a record written before the pin existed must read back to the same bytes");
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["ids_sha256"] = serde_json::json!(hex::encode(Sha256::digest(b"a0
+a1
+a2
+")));
+    let pinned: Source = serde_json::from_value(v).unwrap();
+    assert_eq!(pinned.reading(&cohort(), dir.path()).unwrap().data, vec![1.0, 2.0, 3.0]);
+    std::fs::write(dir.path().join("ids.txt"), "a1
+a0
+a2
+").unwrap();
+    assert_eq!(unpinned.reading(&cohort(), dir.path()).unwrap().data, vec![2.0, 1.0, 3.0], "unpinned: the swap goes unnoticed");
+    assert_eq!(pinned.reading(&cohort(), dir.path()).unwrap_err().code, Code::ErrSealMismatch);
 }
 
 #[test]

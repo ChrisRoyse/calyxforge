@@ -44,3 +44,9 @@ run $W 's/.unwrap_or(0.0).clamp(-1.0, 1.0)/.unwrap_or(0.0)/' "${T[@]}"
 run $W 's/pub const TARGET_FAR: f32 = 0.03;/pub const TARGET_FAR: f32 = 0.9;/' "${T[@]}"
 run $W 's/    if scores.is_empty() {/    if false {/' "${T[@]}"
 run $W 's/guard(profile, \&map(produced), \&map(matched), true)/guard(profile, \&map(matched.clone()), \&map(matched), true)/' "${T[@]}"
+# Gate labels, reading pins and fit convergence (added 2026-12-10).
+A=crates/autosense-pipeline/src/gate.rs; C=crates/autosense-pipeline/src/candidates.rs; I=crates/autosense-assay/src/identity.rs
+run $A 's/return (false, Verdict::ControlFailed, why);/return (false, Verdict::Underpowered, why);/' -p autosense-pipeline --test gate_fresh_world
+run $C 's/if ids_sha256.as_ref().is_some_and(|h| hex::encode(Sha256::digest(ids.as_bytes())) != \*h) {/if false {/' -p autosense-pipeline --test sandbox
+run $I 's/    (w, last <= CONVERGED_DECREMENT)/    (w, true)/' -p autosense-assay --test identity_fit
+run $I 's/        last = f64::INFINITY;/        last = 0.0;/' -p autosense-assay --test identity_fit
