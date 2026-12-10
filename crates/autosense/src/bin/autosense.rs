@@ -4,7 +4,7 @@ use autosense::error::{Code, Refusal, Result};
 use autosense::ledger::Ledger;
 use autosense::sealed::{open_sealed, persist_seal, read_split};
 use autosense::split::{AtomRef, Split, seal};
-use autosense::train_gate::{GateInput, train_gate};
+use autosense::train_gate::{GateInput, train_gate_bounded};
 use autosense::{Role, Store};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -88,6 +88,10 @@ enum Cmd {
         anchor_source: String,
         #[arg(long, default_value_t = f64::NAN)]
         anchor_confidence: f64,
+        /// Enter the bounded-error regime: the largest error probability
+        /// accepted. Without it the gate is strict.
+        #[arg(long)]
+        accept_error_ceiling: Option<f64>,
     },
 }
 
@@ -154,19 +158,23 @@ fn run(cli: Cli) -> Result<Value> {
             classes,
             anchor_source,
             anchor_confidence,
+            accept_error_ceiling,
         } => {
             let grounded = !anchor_source.trim().is_empty()
                 && anchor_confidence.is_finite()
                 && anchor_confidence > 0.0
                 && anchor_confidence <= 1.0;
-            train_gate(GateInput {
-                anchor_grounded: grounded,
-                admitted_senses,
-                certified_bits_lower: certified_bits,
-                anchor_entropy_bits: anchor_entropy,
-                n_classes: classes,
-            })?;
-            Ok(json!({ "status": "sufficient" }))
+            let outcome = train_gate_bounded(
+                GateInput {
+                    anchor_grounded: grounded,
+                    admitted_senses,
+                    certified_bits_lower: certified_bits,
+                    anchor_entropy_bits: anchor_entropy,
+                    n_classes: classes,
+                },
+                accept_error_ceiling,
+            )?;
+            Ok(json!({ "status": "unlocked", "gate": outcome }))
         }
     }
 }

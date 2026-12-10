@@ -46,6 +46,42 @@ pub fn hellman_raviv_ceiling(deficit_bits: f64, n_classes: usize) -> f64 {
     (deficit_bits.max(0.0) / 2.0).min(1.0 - 1.0 / n_classes as f64)
 }
 
+/// What the gate unlocked, and on what terms.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct GateOutcome {
+    /// `SUFFICIENT` or `BOUNDED_ERROR`.
+    pub regime: &'static str,
+    pub deficit_bits: f64,
+    pub fano_error_floor: f64,
+    pub hellman_raviv_error_ceiling: f64,
+    pub accepted_error_ceiling: Option<f64>,
+}
+
+/// The gate with the PRD's bounded-error regime. A held-out certificate never
+/// equals `H(Y)` exactly, so the caller may declare, explicitly, the largest
+/// error probability it accepts; training unlocks only if the Hellman-Raviv
+/// ceiling implied by the deficit is at or below it, and the floor and ceiling
+/// are returned to be printed. With `None` the gate is the strict one. The
+/// grounding and five-sense conditions are never relaxed.
+pub fn train_gate_bounded(input: GateInput, accept_error_ceiling: Option<f64>) -> Result<GateOutcome> {
+    let deficit = (input.anchor_entropy_bits - input.certified_bits_lower).max(0.0);
+    let outcome = |regime| GateOutcome {
+        regime,
+        deficit_bits: deficit,
+        fano_error_floor: fano_error_floor(deficit, input.n_classes),
+        hellman_raviv_error_ceiling: hellman_raviv_ceiling(deficit, input.n_classes),
+        accepted_error_ceiling: accept_error_ceiling,
+    };
+    match train_gate(input) {
+        Ok(()) => Ok(outcome("SUFFICIENT")),
+        Err(r) if r.code == Code::ErrInsufficientBits => match accept_error_ceiling {
+            Some(tol) if tol.is_finite() && tol > 0.0 && tol < 1.0 && hellman_raviv_ceiling(deficit, input.n_classes) <= tol => Ok(outcome("BOUNDED_ERROR")),
+            _ => Err(r),
+        },
+        Err(r) => Err(r),
+    }
+}
+
 pub fn train_gate(input: GateInput) -> Result<()> {
     if !input.anchor_grounded {
         return Err(Refusal::new(

@@ -239,3 +239,23 @@ fn gpu_preflight_refuses_when_the_declared_need_does_not_fit() {
     assert_eq!(parse("32607, x
 ", "").unwrap_err().code, Code::ErrGpuNotExclusive);
 }
+
+#[test]
+fn bounded_error_regime_is_explicit_and_never_relaxes_grounding_or_the_sense_floor() {
+    use autosense::train_gate::train_gate_bounded;
+    let near = GateInput { anchor_grounded: true, admitted_senses: 5, certified_bits_lower: 2.5723, anchor_entropy_bits: 2.5732, n_classes: 6 };
+    // Strict by default: any deficit refuses.
+    assert_eq!(train_gate_bounded(near, None).unwrap_err().code, Code::ErrInsufficientBits);
+    // Declared tolerance above the Hellman-Raviv ceiling (deficit / 2): unlocks, and says on what terms.
+    let ok = train_gate_bounded(near, Some(0.01)).unwrap();
+    assert_eq!(ok.regime, "BOUNDED_ERROR");
+    assert!((ok.hellman_raviv_error_ceiling - 0.00045).abs() < 1e-6 && ok.fano_error_floor <= ok.hellman_raviv_error_ceiling);
+    // Tolerance below the ceiling, or nonsense: refuses.
+    assert_eq!(train_gate_bounded(near, Some(0.0001)).unwrap_err().code, Code::ErrInsufficientBits);
+    assert_eq!(train_gate_bounded(near, Some(1.5)).unwrap_err().code, Code::ErrInsufficientBits);
+    assert_eq!(train_gate_bounded(GateInput { certified_bits_lower: 0.5, ..near }, Some(0.01)).unwrap_err().code, Code::ErrInsufficientBits);
+    // The other conditions are not negotiable.
+    assert_eq!(train_gate_bounded(GateInput { admitted_senses: 4, ..near }, Some(0.5)).unwrap_err().code, Code::ErrSensoryGap);
+    assert_eq!(train_gate_bounded(GateInput { anchor_grounded: false, ..near }, Some(0.5)).unwrap_err().code, Code::ErrProvisionalAnchor);
+    assert_eq!(train_gate_bounded(GateInput { certified_bits_lower: 2.6, ..near }, None).unwrap().regime, "SUFFICIENT");
+}
