@@ -26,6 +26,7 @@ use autosense_assay::stack::Reading;
 use autosense_assay::synth::normal;
 use rand::Rng;
 use rand::SeedableRng;
+use rayon::prelude::*;
 use rand::seq::SliceRandom;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
@@ -193,39 +194,63 @@ pub fn assay_outcome(
     let (gain, mut unconverged) = prob.gain(&base, &with_c)?;
     let mut controls = Vec::new();
 
-    for (name, block) in known_zero_blocks(cand, seated.first().map(|s| s.raw), seed) {
-        let r = prob.read(&block);
-        let mut joint = with_c.clone();
-        joint.push(&r);
-        let (iv, u) = prob.gain(&with_c, &joint)?;
-        unconverged += u;
-        controls.push(control(&name, Expect::Zero, None, &iv));
-    }
+    // Every control is independent of the others, so they run side by side.
+    // Results are gathered in a fixed order; nothing depends on scheduling.
+    let zeros: Vec<(Control, usize)> = known_zero_blocks(cand, seated.first().map(|s| s.raw), seed)
+        .par_iter()
+        .map(|(name, block)| -> Result<_> {
+            let r = prob.read(block);
+            let mut joint = with_c.clone();
+            joint.push(&r);
+            let (iv, u) = prob.gain(&with_c, &joint)?;
+            Ok((control(name, Expect::Zero, None, &iv), u))
+        })
+        .collect::<Result<_>>()?;
 
     // Planted: d * onehot(y) + standard normal noise, one coordinate per class.
-    for (label, d, t) in [("weak", PLANTED_WEAK_D, truth.weak_bits), ("strong", PLANTED_STRONG_D, truth.strong_bits)] {
-        let mut m = gaussian(y.len(), prob.classes, seed ^ d.to_bits());
-        y.iter().enumerate().for_each(|(i, c)| m.row_mut(i)[*c] += d);
-        let r = prob.read(&m);
-        let (alone, u1) = prob.gain(&[], &[&r])?;
-        let mut joint = base.clone();
-        joint.push(&r);
-        let (cond, u2) = prob.gain(&base, &joint)?;
-        unconverged += u1 + u2;
-        controls.push(control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(t), &alone));
-        controls.push(control(&format!("planted:{label}:conditional"), Expect::Positive, None, &cond));
-    }
-
-    let r_noise = prob.read(&gaussian(y.len(), cand.cols.max(1), seed ^ 0xA11CE));
-    let (iv, u) = prob.gain(&[], &[&r_noise])?;
-    unconverged += u;
-    controls.push(control("random_lens", Expect::Zero, None, &iv));
+    let planted: Vec<(Control, Control, usize)> = [("weak", PLANTED_WEAK_D, truth.weak_bits), ("strong", PLANTED_STRONG_D, truth.strong_bits)]
+        .par_iter()
+        .map(|(label, d, t)| -> Result<_> {
+            let mut m = gaussian(y.len(), prob.classes, seed ^ d.to_bits());
+            y.iter().enumerate().for_each(|(i, c)| m.row_mut(i)[*c] += d);
+            let r = prob.read(&m);
+            let (alone, u1) = prob.gain(&[], &[&r])?;
+            let mut joint = base.clone();
+            joint.push(&r);
+            let (cond, u2) = prob.gain(&base, &joint)?;
+            Ok((
+                control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(*t), &alone),
+                control(&format!("planted:{label}:conditional"), Expect::Positive, None, &cond),
+                u1 + u2,
+            ))
+        })
+        .collect::<Result<_>>()?;
 
     let permuted = Outcome::new(prob.classes, &permute_labels(y, group, seed ^ 0xBEEF), group, prob.train_rows.clone(), prob.eval_rows.clone(), prob.opts.clone());
-    let r_p = permuted.read(cand);
-    let (iv, u) = permuted.gain(&[], &[&r_p])?;
-    unconverged += u;
-    controls.push(control("label_permutation", Expect::Zero, None, &iv));
+    let (lens, perm) = rayon::join(
+        || -> Result<_> {
+            let r = prob.read(&gaussian(y.len(), cand.cols.max(1), seed ^ 0xA11CE));
+            prob.gain(&[], &[&r])
+        },
+        || -> Result<_> {
+            let r = permuted.read(cand);
+            permuted.gain(&[], &[&r])
+        },
+    );
+    let ((lens_iv, lens_u), (perm_iv, perm_u)) = (lens?, perm?);
+
+    for (c, u) in zeros {
+        controls.push(c);
+        unconverged += u;
+    }
+    for (a, b, u) in planted {
+        controls.push(a);
+        controls.push(b);
+        unconverged += u;
+    }
+    controls.push(control("random_lens", Expect::Zero, None, &lens_iv));
+    controls.push(control("label_permutation", Expect::Zero, None, &perm_iv));
+    unconverged += lens_u + perm_u;
 
     let (gate_usable, mut verdict, mut reason) = conclude(&gain, &controls, unconverged);
     // Direct-description / key-fingerprint check. Only standalone: given a
