@@ -1,0 +1,155 @@
+"""Track A on the code cohort: learned encoders, trained on Design-Train only.
+
+Every candidate so far on this cohort is a deterministic function of the
+patch. Under the papers' rule those are rulers; a sense is learned and frozen.
+This file trains the learned kind. Each encoder is a small network over one
+VIEW of readings that already exist (computed without labels):
+
+    exec    exec_diff, doctest                         what running the code shows
+    static  site_kind, site_context, dataflow, api_surface
+    syntax  diff_size, token_hist_delta, ast_hist_delta
+    text    bge_small__diff
+    all     the four views side by side
+
+input -> standardise (Design-Train mean/std) -> 64 tanh -> 8 tanh -> 12 logits,
+trained by cross-entropy on the diagnostic label of Design-Train patches. The
+8 numbers before the logits are the sense. A fifth of the Design-Train
+function groups is held out for early stopping; nothing from any other split
+is read (ids come from the role-checked CLI as the proposer). Everything
+below is fixed in advance: there is no search over these settings.
+
+  python code/track_a_code.py --store S --data D --dataset NAME --run RUN --out DIR
+"""
+import argparse
+import hashlib
+import json
+import os
+import sys
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "py"))
+from common import PROBE_ROWS, digest, sha256_file, split_ids, write_reading
+
+VIEWS = {
+    "exec": [("senses_a", "exec_diff"), ("senses_a", "doctest")],
+    "static": [("senses_a", "site_kind"), ("senses_a", "site_context"), ("senses_a", "dataflow"), ("senses_a", "api_surface")],
+    "syntax": [("syntax", "diff_size"), ("syntax", "token_hist_delta"), ("syntax", "ast_hist_delta")],
+    "text": [("syntax", "bge_small__diff")],
+}
+VIEWS["all"] = [p for v in ("exec", "static", "syntax", "text") for p in VIEWS[v]]
+HIDDEN, DIM, EPOCHS, PATIENCE, BATCH, LR, DECAY, DROPOUT, SEED = 64, 8, 300, 20, 256, 1e-3, 1e-2, 0.2, 20261210
+
+
+def load(run, ids, where, name):
+    d = os.path.join(run, where)
+    spec = json.load(open(os.path.join(d, name + ".json")))["source"]
+    path = os.path.join(d, spec["file"])
+    if sha256_file(path) != spec["sha256"]:
+        raise SystemExit(f"{name}: reading file does not match its pinned hash")
+    own = [l.strip() for l in open(os.path.join(d, spec["ids_file"])) if l.strip()]
+    if own != ids:
+        raise SystemExit(f"{name}: ids differ from the cohort's")
+    return np.fromfile(path, dtype="<f4").reshape(len(ids), spec["cols"]).astype(np.float64)
+
+
+class Encoder(nn.Module):
+    def __init__(self, d, classes):
+        super().__init__()
+        self.body = nn.Sequential(nn.Linear(d, HIDDEN), nn.Tanh(), nn.Dropout(DROPOUT), nn.Linear(HIDDEN, DIM), nn.Tanh())
+        self.head = nn.Linear(DIM, classes)
+
+    def forward(self, x):
+        z = self.body(x)
+        return z, self.head(z)
+
+
+def train(x, y, fit, held, classes):
+    torch.manual_seed(SEED)
+    model = Encoder(x.shape[1], classes)
+    opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=DECAY)
+    loss = nn.CrossEntropyLoss()
+    xf, yf, xh, yh = (torch.tensor(a) for a in (x[fit], y[fit], x[held], y[held]))
+    gen = torch.Generator().manual_seed(SEED)
+    best, best_state, since = float("inf"), None, 0
+    for epoch in range(EPOCHS):
+        model.train()
+        order = torch.randperm(len(xf), generator=gen)
+        for i in range(0, len(order), BATCH):
+            b = order[i:i + BATCH]
+            opt.zero_grad()
+            loss(model(xf[b])[1], yf[b]).backward()
+            opt.step()
+        model.eval()
+        with torch.no_grad():
+            h = float(loss(model(xh)[1], yh))
+        if h < best - 1e-4:
+            best, best_state, since = h, {k: v.clone() for k, v in model.state_dict().items()}, 0
+        else:
+            since += 1
+            if since >= PATIENCE:
+                break
+    model.load_state_dict(best_state)
+    model.eval()
+    return model, best, epoch + 1
+
+
+def encode(model, x):
+    with torch.no_grad():
+        return model(torch.tensor(x))[0].numpy().astype(np.float32)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    for a in ("--store", "--data", "--dataset", "--run", "--out"):
+        ap.add_argument(a, required=True)
+    ap.add_argument("--bin-dir", default="target/release")
+    args = ap.parse_args()
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    os.makedirs(args.out, exist_ok=True)
+    atoms = [json.loads(l) for l in open(os.path.join(args.data, "atoms.jsonl"))]
+    ids = [json.loads(l)["id"] for l in open(os.path.join(args.data, "code_atoms.jsonl"))]
+    group = {a["id"]: a["group"] for a in atoms}
+    train_ids = set(split_ids(args.store, args.dataset, "proposer", "design-train", args.bin_dir))
+    # Labels are read for Design-Train ids only.
+    label = {}
+    for line in open(os.path.join(args.data, "anchors.jsonl")):
+        a = json.loads(line)
+        if a["id"] in train_ids:
+            label[a["id"]] = a["y"]
+    classes = len(json.load(open(os.path.join(args.data, "manifest.json")))["classes"])
+    rows = [i for i, a in enumerate(ids) if a in label]
+    y = np.zeros(len(ids), dtype=np.int64)
+    for i in rows:
+        y[i] = label[ids[i]]
+    # A fifth of the Design-Train function groups, chosen by hash, is held out for early stopping.
+    held_group = lambda g: int(hashlib.sha256(f"{SEED}:{g}".encode()).hexdigest()[:8], 16) % 5 == 0
+    fit = np.array([i for i in rows if not held_group(group[ids[i]])])
+    held = np.array([i for i in rows if held_group(group[ids[i]])])
+    prior = np.bincount(y[fit], minlength=classes) + 1.0
+    prior_loss = float(-np.mean(np.log((prior / prior.sum())[y[held]])))
+    with open(os.path.join(args.out, "ids.txt"), "w") as f:
+        f.write("\n".join(ids) + "\n")
+    report = []
+    for view, parts in VIEWS.items():
+        raw = np.concatenate([load(args.run, ids, w, n) for w, n in parts], axis=1)
+        mean, std = raw[fit].mean(axis=0), raw[fit].std(axis=0)
+        x = ((raw - mean) / np.where(std > 1e-9, std, 1.0)).astype(np.float32)
+        model, held_loss, epochs = train(x, y, fit, held, classes)
+        name = f"learned_{view}"
+        weights = os.path.join(args.out, name + ".pt")
+        torch.save({"state": model.state_dict(), "mean": mean, "std": std, "inputs": parts}, weights)
+        z = encode(model, x)
+        again = encode(model, x[:PROBE_ROWS])
+        write_reading(args.out, name, z, arm="arm3a", track="track-a", signal_kind="learned_encoder", model_sha256=sha256_file(weights), determinism=(digest(z), digest(again)),
+                      extra={"view": view, "inputs": [n for _, n in parts], "held_out_loss_nats": held_loss, "label_prior_loss_nats": prior_loss, "epochs": epochs})
+        report.append({"name": name, "inputs": raw.shape[1], "epochs": epochs, "held_out_loss_nats": round(held_loss, 4), "label_prior_loss_nats": round(prior_loss, 4)})
+    print(json.dumps({"status": "track-a-code", "design_train_rows": len(rows), "fit_rows": len(fit), "held_out_rows": len(held), "encoders": report}))
+
+
+if __name__ == "__main__":
+    main()

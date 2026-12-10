@@ -5,6 +5,7 @@
 #   senses    compute the baseline sensors and the static and execution senses
 #   baseline  frozen-panel verdict (Arm 2) and collision mining
 #   sleep A   assay the instruments in run/senses_A into panel arm3a
+#   tracka    learned encoders over the existing readings, into run/senses_t (then: sleep t)
 #   trackc G  G generations of the local-model proposer into panel arm3b
 set -euo pipefail
 # Environment: DS (dataset name), RAWDIR (raw oracle record), PKG_ARGS (e.g. "--only a b" or "--exclude a b").
@@ -54,6 +55,10 @@ baseline)
   ;;
 sleep)
   $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "$RUN/panel/arm3a.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3a_$2.json"; echo
+  ;;
+tracka)
+  source .venv/bin/activate
+  python code/track_a_code.py "${C[@]}" --run "$RUN" --out "$RUN/senses_t"; echo
   ;;
 trackc)
   source .venv/bin/activate
