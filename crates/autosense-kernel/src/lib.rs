@@ -16,6 +16,14 @@
 //!   query as the corpus's k-th best row. For readings without ties the two
 //!   figures agree. This one is mine, not Calyx's, and the gate uses it.
 //!
+//! Reaching the gate follows Lodestar's own route: the kernel from the
+//! pipeline (default target fraction) is refined with recall support, the
+//! corpus rows that are top-k neighbours of DESIGN queries (Design-Select rows
+//! searched against the rest of the corpus). Support is added for more and
+//! more design queries until recall on the held-out Eval-Certify queries meets
+//! the gate. The queries that grow the kernel are never the queries that
+//! score it.
+//!
 //! The association graph links each design row to its `knn` nearest design
 //! rows by cosine of the concatenated panel reading. That is a stand-in for
 //! the Loom graph, which needs Loom slot structures this project does not
@@ -23,7 +31,7 @@
 
 use calyx_core::CxId;
 use calyx_lodestar::recall_test::{InMemoryAnnIndex, InMemoryCorpus, RecallQuery, RecallTestParams, kernel_recall_test};
-use calyx_lodestar::{KernelParams, build_kernel_index, build_kernel_pipeline};
+use calyx_lodestar::{KernelParams, build_kernel_index, build_kernel_pipeline, refine_kernel_with_recall_support};
 use calyx_paths::AssocGraph;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -31,7 +39,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelPoint {
-    pub target_fraction: f32,
+    /// Design queries whose top-k neighbours were added as recall support.
+    pub support_queries: usize,
     pub members: usize,
     pub fraction: f64,
     pub tie_aware_recall: f64,
@@ -55,7 +64,7 @@ pub struct KernelReport {
     pub kernel_fraction_at_gate: f64,
 }
 
-pub const FRACTIONS: [f32; 9] = [0.01, 0.02, 0.05, 0.10, 0.20, 0.30, 0.50, 0.75, 1.0];
+pub const SUPPORT_STEPS: [usize; 10] = [0, 25, 50, 100, 200, 400, 800, 1600, 3200, usize::MAX];
 
 fn unit(v: &[f32]) -> Vec<f32> {
     let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -71,7 +80,8 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// `corpus` and `queries` are `(atom id, reading)` with one width.
-pub fn measure(corpus: &[(String, Vec<f32>)], queries: &[(String, Vec<f32>)], knn: usize, top_k: usize, recall_gate: f64) -> Result<KernelReport, String> {
+/// `design_queries` are indices into `corpus` (the Design-Select rows).
+pub fn measure(corpus: &[(String, Vec<f32>)], design_queries: &[usize], queries: &[(String, Vec<f32>)], knn: usize, top_k: usize, recall_gate: f64) -> Result<KernelReport, String> {
     let dim = corpus.first().map_or(0, |c| c.1.len());
     let ids: Vec<CxId> = corpus.iter().map(|(id, _)| CxId::from_input(id.as_bytes(), 1, b"autosense")).collect();
     let vecs: Vec<Vec<f32>> = corpus.iter().map(|(_, v)| unit(v)).collect();
@@ -115,11 +125,29 @@ pub fn measure(corpus: &[(String, Vec<f32>)], queries: &[(String, Vec<f32>)], kn
         queries.iter().zip(&qvecs).map(|((id, _), v)| RecallQuery { cx_id: CxId::from_input(id.as_bytes(), 1, b"autosense"), vector: v.clone() }).collect(),
     );
 
+    // Top-k corpus rows of each design query (itself excluded), ties broken
+    // by id text as Calyx breaks them. Queries are taken in id order.
+    let mut design: Vec<usize> = design_queries.to_vec();
+    design.sort_by_key(|i| ids[*i].to_string());
+    let support: Vec<Vec<CxId>> = design
+        .par_iter()
+        .map(|&i| {
+            let mut s: Vec<(usize, f32)> = (0..vecs.len()).filter(|j| *j != i).map(|j| (j, dot(&vecs[i], &vecs[j]))).collect();
+            s.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| ids[a.0].to_string().cmp(&ids[b.0].to_string())));
+            s.iter().take(top_k).map(|(j, _)| ids[*j]).collect()
+        })
+        .collect();
+
+    let params = KernelParams::default();
+    let base = build_kernel_pipeline(&graph, &ids, &params).map_err(err)?;
     let mut points = Vec::new();
-    for f in FRACTIONS {
-        let mut params = KernelParams::default();
-        params.kernel_graph.target_fraction = f;
-        let kernel = build_kernel_pipeline(&graph, &ids, &params).map_err(err)?;
+    for step in SUPPORT_STEPS {
+        let n = step.min(support.len());
+        if points.last().is_some_and(|p: &KernelPoint| p.support_queries == n) {
+            continue;
+        }
+        let added: Vec<CxId> = support[..n].iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let kernel = refine_kernel_with_recall_support(base.clone(), &added, &graph, &ids, &params, "design-query top-k support").map_err(err)?;
         let members: BTreeSet<usize> = kernel.members.iter().map(|m| row_of[m]).collect();
         let tie_aware = qvecs
             .par_iter()
@@ -134,14 +162,18 @@ pub fn measure(corpus: &[(String, Vec<f32>)], queries: &[(String, Vec<f32>)], kn
             let p = RecallTestParams { held_out_fraction: 1.0, top_k, rng_seed: 1, min_recall_ratio: recall_gate as f32 };
             f64::from(kernel_recall_test(&index, &full, &query_corpus, &p).map_err(err)?.ratio)
         };
+        let done = tie_aware >= recall_gate;
         points.push(KernelPoint {
-            target_fraction: f,
+            support_queries: n,
             members: members.len(),
             fraction: members.len() as f64 / vecs.len().max(1) as f64,
             tie_aware_recall: tie_aware,
             calyx_id_overlap_recall: calyx,
-            warnings: kernel.warnings.clone(),
+            warnings: base.warnings.clone(),
         });
+        if done {
+            break;
+        }
     }
     let at_gate = points.iter().filter(|p| p.tie_aware_recall >= recall_gate).map(|p| p.fraction).fold(1.0f64, f64::min);
     Ok(KernelReport {
