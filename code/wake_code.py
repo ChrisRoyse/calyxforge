@@ -71,7 +71,9 @@ def functions(text):
 
 
 def sandbox(image, cand_path, stdin, timeout=600):
-    cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=64m", "--cpus", "1", "--memory", "1g", "--pids-limit", "64",
+    cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=64m",
+           # The image holds the packages' test suites under /corpus; a candidate must not be able to read them. An empty mount hides them.
+           "--tmpfs", "/corpus:ro,size=4k", "--cpus", "1", "--memory", "1g", "--pids-limit", "64",
            "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", "-v", f"{cand_path}:/cand.py:ro", image, "python", "/tools/llm_feature_runner.py", "/cand.py"]
     try:
         p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
