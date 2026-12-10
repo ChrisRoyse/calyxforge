@@ -101,64 +101,121 @@ pub fn bound_rows(p: &Identity, which: &[usize], w: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-fn objective(p: &Identity, which: &[usize], w: &[f64], ridge: f64) -> (f64, Vec<f64>) {
+/// Mean log-softmax of the true item minus the ridge, with its gradient and
+/// (negated) Hessian. Per-query terms are computed in parallel and summed
+/// serially in row order, so the result does not depend on the thread pool.
+fn objective(p: &Identity, which: &[usize], w: &[f64], ridge: f64) -> (f64, Vec<f64>, Vec<f64>) {
+    let k = w.len();
     let q = p.query_item.len() as f64;
-    let (mut f, mut g) = (0..p.query_item.len())
+    let terms: Vec<(f64, Vec<f64>, Vec<f64>)> = (0..p.query_item.len())
         .into_par_iter()
         .map(|i| {
             let s = scores(p, which, w, i);
             let top = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let lse = top + s.iter().map(|v| (v - top).exp()).sum::<f64>().ln();
             let t = p.query_item[i];
-            let post: Vec<f64> = s.iter().map(|sj| (sj - lse).exp()).collect();
-            let g: Vec<f64> = which
-                .iter()
-                .map(|k| {
-                    let z = p.sims[*k].row(i);
-                    z[t] - post.iter().zip(z).map(|(pj, zj)| pj * zj).sum::<f64>()
-                })
-                .collect();
-            (s[t] - lse, g)
+            let rows: Vec<&[f64]> = which.iter().map(|a| p.sims[*a].row(i)).collect();
+            let mut mean = vec![0.0; k];
+            let mut second = vec![0.0; k * k];
+            for (j, sj) in s.iter().enumerate() {
+                let pj = (sj - lse).exp();
+                if pj < 1e-300 {
+                    continue;
+                }
+                for a in 0..k {
+                    let za = pj * rows[a][j];
+                    mean[a] += za;
+                    for b in a..k {
+                        second[a * k + b] += za * rows[b][j];
+                    }
+                }
+            }
+            let g: Vec<f64> = (0..k).map(|a| rows[a][t] - mean[a]).collect();
+            // Covariance of the similarities under the model's posterior.
+            for a in 0..k {
+                for b in a..k {
+                    second[a * k + b] -= mean[a] * mean[b];
+                }
+            }
+            (s[t] - lse, g, second)
         })
-        .collect::<Vec<_>>()
-        .into_iter()
-        // Summed serially in row order so the result does not depend on how
-        // the thread pool split the work.
-        .fold((0.0, vec![0.0; w.len()]), |(fa, mut ga), (fb, gb)| {
-            ga.iter_mut().zip(&gb).for_each(|(a, b)| *a += b);
-            (fa + fb, ga)
-        });
-    f = f / q - 0.5 * ridge * w.iter().map(|v| v * v).sum::<f64>();
-    for (ga, wa) in g.iter_mut().zip(w) {
-        *ga = *ga / q - ridge * wa;
+        .collect();
+    let mut f = 0.0;
+    let mut g = vec![0.0; k];
+    let mut h = vec![0.0; k * k];
+    for (fi, gi, hi) in &terms {
+        f += fi;
+        g.iter_mut().zip(gi).for_each(|(a, b)| *a += b);
+        h.iter_mut().zip(hi).for_each(|(a, b)| *a += b);
     }
-    (f, g)
+    f = f / q - 0.5 * ridge * w.iter().map(|v| v * v).sum::<f64>();
+    for a in 0..k {
+        g[a] = g[a] / q - ridge * w[a];
+        for b in a..k {
+            let v = h[a * k + b] / q + if a == b { ridge } else { 0.0 };
+            h[a * k + b] = v;
+            h[b * k + a] = v;
+        }
+    }
+    (f, g, h)
 }
 
-/// Maximises the mean log-softmax of the true item (concave) by gradient
-/// ascent with backtracking.
+/// Solves `h x = g` for symmetric positive definite `h` by Gaussian
+/// elimination with partial pivoting; `None` if `h` is numerically singular.
+fn solve(h: &[f64], g: &[f64]) -> Option<Vec<f64>> {
+    let k = g.len();
+    let mut a: Vec<Vec<f64>> = (0..k).map(|r| h[r * k..(r + 1) * k].iter().copied().chain([g[r]]).collect()).collect();
+    for c in 0..k {
+        let pivot = (c..k).max_by(|x, y| a[*x][c].abs().total_cmp(&a[*y][c].abs()))?;
+        if a[pivot][c].abs() < 1e-14 {
+            return None;
+        }
+        a.swap(c, pivot);
+        for r in 0..k {
+            if r != c {
+                let m = a[r][c] / a[c][c];
+                for j in c..=k {
+                    a[r][j] -= m * a[c][j];
+                }
+            }
+        }
+    }
+    Some((0..k).map(|r| a[r][k] / a[r][r]).collect())
+}
+
+/// Maximises the mean log-softmax of the true item (concave) by damped
+/// Newton steps with backtracking. Gradient ascent was the first version and
+/// was a real error: with one instrument wanting a weight near 135 and
+/// another near 0.5 it stopped far from the optimum, so a panel with an added
+/// instrument scored BELOW the panel without it.
 pub fn fit_weights(p: &Identity, which: &[usize], ridge: f64) -> Vec<f64> {
     let mut w = vec![0.0; which.len()];
-    let mut step = 1.0;
-    let (mut f, mut g) = objective(p, which, &w, ridge);
-    for _ in 0..500 {
-        let g2: f64 = g.iter().map(|v| v * v).sum();
-        if g.iter().all(|v| v.abs() <= 1e-7) {
+    if which.is_empty() {
+        return w;
+    }
+    let (mut f, mut g, mut h) = objective(p, which, &w, ridge);
+    for _ in 0..200 {
+        // Levenberg damping keeps the step defined where the posterior has
+        // collapsed and the curvature is nearly zero.
+        let k = w.len();
+        let mut damped = h.clone();
+        (0..k).for_each(|a| damped[a * k + a] += 1e-9);
+        let step = solve(&damped, &g).unwrap_or_else(|| g.clone());
+        let decrement: f64 = step.iter().zip(&g).map(|(a, b)| a * b).sum();
+        if decrement <= 1e-12 {
             break;
         }
+        let mut t = 1.0;
         let mut moved = false;
-        for _ in 0..60 {
-            let trial: Vec<f64> = w.iter().zip(&g).map(|(a, b)| a + step * b).collect();
-            let (ft, gt) = objective(p, which, &trial, ridge);
-            if ft >= f + 1e-4 * step * g2 {
-                w = trial;
-                f = ft;
-                g = gt;
-                step *= 2.0;
+        for _ in 0..40 {
+            let trial: Vec<f64> = w.iter().zip(&step).map(|(a, b)| a + t * b).collect();
+            let (ft, gt, ht) = objective(p, which, &trial, ridge);
+            if ft.is_finite() && ft >= f + 1e-4 * t * decrement {
+                (w, f, g, h) = (trial, ft, gt, ht);
                 moved = true;
                 break;
             }
-            step *= 0.5;
+            t *= 0.5;
         }
         if !moved {
             break;
