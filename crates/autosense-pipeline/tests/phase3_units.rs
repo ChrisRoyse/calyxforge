@@ -72,24 +72,31 @@ fn importer_computes_what_the_text_says_and_fits_lookups_that_recover_hidden_con
     assert_eq!(spec.track, "local-llm");
     // Lookup candidates: over every (field, table column, modulus) the model could
     // name, the two constants that live in the text are both recovered.
-    let mut found = [false; 5];
+    // Constants in Z_3 are where the sign of the fit matters; each must be found by "add" and by "sub" separately.
+    let mut found: BTreeMap<&str, [bool; 5]> = BTreeMap::new();
+    let numeric: Vec<serde_json::Value> = (0..8).map(|c| json!({"op": "table", "col": c})).chain((0..4).map(|c| json!({"op": "graph", "col": c}))).collect();
     for f in 0..fields.len() {
-        for col in 0..8 {
+        for x in &numeric {
             for m in [2, 3] {
-                for op in ["add", "sub"] {
-                    let raw = json!({"levels": m, "expr": {"op": op, "a": {"op": "word_lut", "field": f}, "b": {"op": "table", "col": col}}});
-                    if let Ok(s) = import(&raw, "local-llm", &ctx) {
+                for (op, lut_first) in [("add", true), ("sub", true), ("sub", false)] {
+                    let lut = json!({"op": "word_lut", "field": f});
+                    let (a, b) = if lut_first { (lut, x.clone()) } else { (x.clone(), lut) };
+                    if let Ok(s) = import(&json!({"levels": m, "expr": {"op": op, "a": a, "b": b}}), "local-llm", &ctx) {
                         let v = s.values(&c.atoms);
+                        let key = match (op, lut_first) { ("add", _) => "add", (_, true) => "lut-x", _ => "x-lut" };
                         for j in 0..5 {
-                            found[j] |= bijective(&v, &k.iter().map(|r| r[j] as usize).collect::<Vec<_>>());
+                            found.entry(key).or_insert([false; 5])[j] |= bijective(&v, &k.iter().map(|r| r[j] as usize).collect::<Vec<_>>());
                         }
                     }
                 }
             }
         }
     }
-    println!("constants recovered by word_lut +- table: {found:?}");
-    assert!(found.iter().filter(|b| **b).count() >= 1, "no hidden constant was recovered through a fitted lookup");
+    println!("constants recovered through a fitted lookup, by form: {found:?}");
+    // k3 (Z_2) and k4 (Z_3) are the two constants that live partly in the text.
+    for form in ["add", "lut-x", "x-lut"] {
+        assert!(found[form][2] && found[form][3], "form {form} did not recover both text constants: {:?}", found[form]);
+    }
 }
 
 #[test]
@@ -137,6 +144,9 @@ fn calibration_error_matches_cases_with_known_answers() {
     // Two bins: (0.25 said, 0 right) on half the rows, (0.95 said, all right) on the other half.
     let e = ece(&[0.25, 0.25, 0.95, 0.95], &[false, false, true, true]).unwrap();
     assert!((e - (0.5 * 0.25 + 0.5 * 0.05)).abs() < 1e-12, "{e}");
+    // 0.62 and 0.78 fall in different tenths; merged into one bin the answer would be 0.20.
+    let e = ece(&[0.62, 0.62, 0.78, 0.78], &[false, false, true, true]).unwrap();
+    assert!((e - (0.5 * 0.62 + 0.5 * 0.22)).abs() < 1e-12, "{e}");
 }
 
 #[test]
