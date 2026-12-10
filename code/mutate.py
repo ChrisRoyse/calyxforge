@@ -33,8 +33,12 @@ def h(*parts):
 def sites(fn):
     """Every (operator, node index) edit available in the function, in walk order."""
     out = []
+    doc = fn.body[0].value if fn.body and isinstance(fn.body[0], ast.Expr) and isinstance(fn.body[0].value, ast.Constant) and isinstance(fn.body[0].value.value, str) else None
     for i, n in enumerate(ast.walk(fn)):
-        if n is fn:
+        # The function itself, its docstring, and nested docstrings are not edit sites.
+        if n is fn or n is doc or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)):
+            continue
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and any(isinstance(p, ast.Expr) and p.value is n for p in ast.walk(fn)):
             continue
         if isinstance(n, ast.Compare) and len(n.ops) == 1 and type(n.ops[0]) in CMP:
             out.append(("compare_swap", i))
