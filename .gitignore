@@ -7,3 +7,4 @@
 *.gguf
 *.safetensors
 /target-mut/
+/target-kernel/
