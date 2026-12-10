@@ -61,14 +61,12 @@ def diff(a, limit=900):
 def functions(text):
     """Each top-level `def feature...(` in the model's answer, as its own candidate named `feature`.
     The model often numbers them (feature1, feature2) or adds headings; both are tolerated, nothing else is repaired."""
-    lines = text.replace("```python", "").replace("```", "").split("
-")
+    lines = text.replace("```python", "").replace("```", "").split("\n")
     starts = [i for i, l in enumerate(lines) if re.match(r"def feature\w*\(", l)]
     out = []
     for a, b in zip(starts, starts[1:] + [len(lines)]):
         body = [lines[a]] + [l for l in lines[a + 1:b] if l.startswith((" ", "	")) or not l.strip()]
-        out.append(re.sub(r"^def feature\w*\(", "def feature(", "
-".join(body)).rstrip())
+        out.append(re.sub(r"^def feature\w*\(", "def feature(", "\n".join(body)).rstrip())
     return out
 
 
