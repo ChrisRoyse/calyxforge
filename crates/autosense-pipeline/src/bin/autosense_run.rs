@@ -119,6 +119,18 @@ enum Cmd {
         #[arg(long)]
         prompt_sha256: String,
     },
+    /// Fit the two-tier runtime gate for a panel on the design splits and
+    /// show both tiers on Design-Select: honest, mislabelled and tampered
+    /// records. Reads no evaluation split and spends no shot.
+    GateProbe {
+        #[command(flatten)]
+        common: Common,
+        /// `name=path`, as for dry-run-arms.
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        report: PathBuf,
+    },
     /// Score panel arms on Eval-Certify with models fitted on the design
     /// splits. A dry run of the sealed evaluation; opens nothing.
     DryRunArms {
@@ -149,6 +161,9 @@ enum Cmd {
         out: PathBuf,
         #[arg(long)]
         confirm_single_use: bool,
+        /// Open the seal without the Ward guard. Without this flag a binary built without the `ward` feature refuses.
+        #[arg(long)]
+        no_runtime_gate: bool,
     },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
@@ -339,20 +354,98 @@ fn parse_arms(arms: &[String]) -> Result<Vec<autosense_pipeline::sealed_test::Pa
         .collect()
 }
 
+/// The runtime gate for one scored arm: fitted on the design splits, judged on `rows`.
+/// `answers` defaults to the arm's own predictions.
+#[cfg(feature = "ward")]
+fn fit_gate(c: &Cohort, dataset: &str, s: &autosense_pipeline::sealed_test::Scored) -> std::result::Result<autosense_pipeline::ward_gate::WardGate, Value> {
+    if !s.result.served {
+        return Err(json!({ "status": "not built", "reason": "the training gate refuses this arm, so it serves nothing to guard" }));
+    }
+    autosense_pipeline::ward_gate::WardGate::fit(c, &s.cands, dataset).map_err(|e| json!({ "status": "refused", "refusal": e }))
+}
+
+#[cfg(feature = "ward")]
+fn judge(c: &Cohort, gate: &autosense_pipeline::ward_gate::WardGate, cands: &[Cand], rows: &[usize], answers: &[Option<usize>]) -> Value {
+    match gate.evaluate(c, cands, rows, answers) {
+        Ok(v) => json!({ "status": "evaluated", "guard": gate.report, "result": v }),
+        Err(e) => json!({ "status": "refused", "refusal": e }),
+    }
+}
+
+#[cfg(feature = "ward")]
+fn attach_gates(c: &Cohort, dataset: &str, scored: &mut [autosense_pipeline::sealed_test::Scored], rows: &[usize], arm1: Option<(&mut autosense_pipeline::sealed_test::ArmResult, Vec<Option<usize>>)>) {
+    let mut first: Option<usize> = None;
+    let mut gates = Vec::new();
+    for (i, s) in scored.iter_mut().enumerate() {
+        let gate = fit_gate(c, dataset, s);
+        s.result.runtime_gate = match &gate {
+            Ok(g) => judge(c, g, &s.cands, rows, &s.predictions.iter().map(|p| Some(*p)).collect::<Vec<_>>()),
+            Err(v) => v.clone(),
+        };
+        if gate.is_ok() && first.is_none() {
+            first = Some(i);
+        }
+        gates.push(gate.ok());
+    }
+    if let Some((result, answers)) = arm1 {
+        result.runtime_gate = match first {
+            Some(i) => {
+                let mut v = judge(c, gates[i].as_ref().expect("fitted"), &scored[i].cands, rows, &answers);
+                v["judged_through_panel_of"] = json!(scored[i].result.arm);
+                v
+            }
+            None => json!({ "status": "not built", "reason": "no arm has a panel the gate can be built on" }),
+        };
+    }
+}
+
+#[cfg(not(feature = "ward"))]
+fn attach_gates(_: &Cohort, _: &str, scored: &mut [autosense_pipeline::sealed_test::Scored], _: &[usize], arm1: Option<(&mut autosense_pipeline::sealed_test::ArmResult, Vec<Option<usize>>)>) {
+    let off = json!({ "status": "not built", "reason": "this binary was built without the `ward` feature" });
+    scored.iter_mut().for_each(|s| s.result.runtime_gate = off.clone());
+    if let Some((r, _)) = arm1 {
+        r.runtime_gate = off;
+    }
+}
+
+#[cfg(feature = "ward")]
+fn gate_probe(common: &Common, arm: &str, report: &Path) -> Result<Value> {
+    let store = Store::open_ro(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
+    let arm = parse_arms(&[arm.to_string()])?.remove(0);
+    let (sources, base) = autosense_pipeline::sealed_test::load_arm(&arm)?;
+    let cands = readings(&sources, &c, &base)?;
+    let gate = autosense_pipeline::ward_gate::WardGate::fit(&c, &cands, &common.dataset)?;
+    let probe = gate.probe(&c, &cands, &c.rows(Split::DesignSelect))?;
+    let body = json!({ "status": "gate-probe", "dataset": common.dataset, "arm": arm.name, "split": "design-select", "guard": gate.report, "probe": probe });
+    std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
+    Ok(body)
+}
+
+#[cfg(not(feature = "ward"))]
+fn gate_probe(_: &Common, _: &str, _: &Path) -> Result<Value> {
+    Err(Refusal::new(Code::ErrValidation, "this binary was built without the `ward` feature", "build with --features ward on a host with the Calyx tree"))
+}
+
 fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &Path) -> Result<Value> {
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
-    let results = parse_arms(arms)?
+    let mut scored = parse_arms(arms)?
         .iter()
-        .map(|a| autosense_pipeline::sealed_test::score_panel_arm(&c, a, &[Split::DesignTrain, Split::DesignSelect], Split::DesignSelect, Split::EvalCertify, accept))
+        .map(|a| autosense_pipeline::sealed_test::score_panel_arm_full(&c, a, &[Split::DesignTrain, Split::DesignSelect], Split::DesignSelect, Split::EvalCertify, accept))
         .collect::<Result<Vec<_>>>()?;
+    attach_gates(&c, &common.dataset, &mut scored, &c.rows(Split::EvalCertify), None);
+    let results: Vec<_> = scored.into_iter().map(|s| s.result).collect();
     let body = json!({ "status": "dry-run", "split": "eval-certify", "arms": results });
     std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
-    Ok(json!({ "status": "dry-run", "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "accuracy": r.accuracy.as_ref().map(|a| a.mean), "ece": r.ece})).collect::<Vec<_>>() }))
+    Ok(json!({ "status": "dry-run", "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "accuracy": r.accuracy.as_ref().map(|a| a.mean), "ece": r.ece, "runtime_gate": r.runtime_gate["result"]})).collect::<Vec<_>>() }))
 }
 
-fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool) -> Result<Value> {
-    use autosense_pipeline::sealed_test::{ArmResult, load_arm, merkle_root, score_panel_arm, score_predictions};
+fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool, no_runtime_gate: bool) -> Result<Value> {
+    use autosense_pipeline::sealed_test::{ArmResult, Scored, load_arm, merkle_root, read_predictions, score_panel_arm_full, score_predictions};
+    if !cfg!(feature = "ward") && !no_runtime_gate {
+        return Err(Refusal::new(Code::ErrValidation, "this binary cannot run the Ward guard, and the seal can be opened once", "use the binary built with --features ward, or pass --no-runtime-gate to open without it"));
+    }
     let store = Store::open_rw(&common.store)?;
     let ledger = Ledger::new(&store);
     ledger.verify_chain()?;
@@ -385,25 +478,42 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
     let sealed = c.rows(Split::SealedFinal);
     let train = [Split::DesignTrain, Split::DesignSelect, Split::EvalCertify];
     // 3. Score. A failure from here on is recorded in the verdict, not retried.
-    let mut results: Vec<ArmResult> = Vec::new();
+    let mut scored: Vec<Scored> = Vec::new();
     let mut failures = Vec::new();
     for a in &arms {
-        match score_panel_arm(&c, a, &train, Split::EvalCertify, Split::SealedFinal, accept) {
-            Ok(r) => results.push(r),
+        match score_panel_arm_full(&c, a, &train, Split::EvalCertify, Split::SealedFinal, accept) {
+            Ok(r) => scored.push(r),
             Err(e) => failures.push(json!({ "arm": a.name, "refusal": e })),
         }
     }
+    let mut arm1: Option<(ArmResult, Vec<Option<usize>>)> = None;
     if let Some(cmd) = arm1_cmd {
         let queries = out.join("sealed_queries.jsonl");
         let preds = out.join("arm1_predictions.jsonl");
         let body: String = sealed.iter().map(|i| { let a = &c.atoms[*i]; json!({ "id": a.id, "table": a.table, "text": a.text, "graph": a.graph }).to_string() + "\n" }).collect();
         std::fs::write(&queries, body).map_err(io)?;
         let status = Command::new("sh").arg("-c").arg(cmd).env("QUERIES", &queries).env("OUT", &preds).status().map_err(io)?;
-        match if status.success() { score_predictions(&c, &sealed, &preds, "arm1") } else { Err(Refusal::new(Code::ErrIo, format!("arm 1 command exited with {status}"), "none: the seal is spent")) } {
-            Ok(r) => results.push(r),
+        match if status.success() { score_predictions(&c, &sealed, &preds, "arm1").and_then(|r| Ok((r, read_predictions(&c, &sealed, &preds)?))) } else { Err(Refusal::new(Code::ErrIo, format!("arm 1 command exited with {status}"), "none: the seal is spent")) } {
+            Ok(r) => arm1 = Some(r),
             Err(e) => failures.push(json!({ "arm": "arm1", "refusal": e })),
         }
     }
+    // The runtime gate is fitted on Design-Train and Design-Select only; the sealed rows are what it judges.
+    if no_runtime_gate {
+        let off = json!({ "status": "not run", "reason": "--no-runtime-gate" });
+        scored.iter_mut().for_each(|s| s.result.runtime_gate = off.clone());
+        if let Some((r, _)) = &mut arm1 {
+            r.runtime_gate = off;
+        }
+    } else {
+        let (r, answers) = match &mut arm1 {
+            Some((r, a)) => (Some(r), std::mem::take(a)),
+            None => (None, Vec::new()),
+        };
+        attach_gates(&c, &common.dataset, &mut scored, &sealed, r.map(|r| (r, answers)));
+    }
+    let mut results: Vec<ArmResult> = scored.into_iter().map(|s| s.result).collect();
+    results.extend(arm1.map(|a| a.0));
     // 4. One verdict.
     let root = merkle_root(&results);
     let verdict = json!({ "dataset": common.dataset, "split": "sealed-final", "rows": sealed.len(), "accept_error_ceiling": accept, "arms": results, "failures": failures, "merkle_root": root, "sealed_consumed": true });
@@ -415,7 +525,8 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
     ledger.append(EntryKind::Note, "sealed-verdict", json!({ "merkle_root": root, "arms": results.iter().map(|r| &r.arm).collect::<Vec<_>>(), "failures": failures.len() }))?;
     Ok(json!({ "status": "sealed-evaluated", "merkle_root": root, "failures": failures,
         "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "coverage": r.coverage, "accuracy": r.accuracy.as_ref().map(|a| [a.lower, a.mean, a.upper]), "ece": r.ece,
-            "certified_bits": r.sufficiency.as_ref().map(|s| s.certified_bits), "entropy": r.sufficiency.as_ref().map(|s| s.eval_entropy_bits)})).collect::<Vec<_>>() }))
+            "certified_bits": r.sufficiency.as_ref().map(|s| s.certified_bits), "entropy": r.sufficiency.as_ref().map(|s| s.eval_entropy_bits),
+            "runtime_gate": if r.runtime_gate["status"] == "evaluated" { r.runtime_gate["result"].clone() } else { r.runtime_gate.clone() }})).collect::<Vec<_>>() }))
 }
 
 fn describe_inputs(common: &Common) -> Result<Value> {
@@ -565,7 +676,10 @@ fn main() -> ExitCode {
         Cmd::DescribeInputs { common } => describe_inputs(&common),
         Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),
         Cmd::DryRunArms { common, arms, accept_error_ceiling, report } => dry_run_arms(&common, &arms, accept_error_ceiling, &report),
-        Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use } => open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use),
+        Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use, no_runtime_gate } => {
+            open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use, no_runtime_gate)
+        }
+        Cmd::GateProbe { common, arm, report } => gate_probe(&common, &arm, &report),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {

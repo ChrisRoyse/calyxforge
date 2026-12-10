@@ -52,7 +52,18 @@ pub struct ArmResult {
     pub gate: Value,
     /// Whether the two-tier gate would let this arm's predictor serve.
     pub served: bool,
+    /// The two-tier runtime gate's results for this arm's answers, or why there is none.
+    #[serde(default)]
+    pub runtime_gate: Value,
     pub notes: Vec<String>,
+}
+
+/// An arm's result together with what the runtime gate needs to judge its answers.
+pub struct Scored {
+    pub result: ArmResult,
+    pub cands: Vec<Cand>,
+    /// The arm's answer for each row of the evaluated split, in row order.
+    pub predictions: Vec<usize>,
 }
 
 pub fn load_arm(arm: &PanelArm) -> Result<(Vec<Source>, PathBuf)> {
@@ -93,6 +104,10 @@ pub fn ece(confidence: &[f64], correct: &[bool]) -> Option<f64> {
 
 /// Scores one panel arm on `eval_split`, models fitted on `train_splits`.
 pub fn score_panel_arm(c: &Cohort, arm: &PanelArm, train_splits: &[Split], fit_split: Split, eval_split: Split, accept_error_ceiling: Option<f64>) -> Result<ArmResult> {
+    score_panel_arm_full(c, arm, train_splits, fit_split, eval_split, accept_error_ceiling).map(|s| s.result)
+}
+
+pub fn score_panel_arm_full(c: &Cohort, arm: &PanelArm, train_splits: &[Split], fit_split: Split, eval_split: Split, accept_error_ceiling: Option<f64>) -> Result<Scored> {
     let (sources, base) = load_arm(arm)?;
     let mut notes = Vec::new();
     let mut cands = Vec::new();
@@ -117,8 +132,10 @@ pub fn score_panel_arm(c: &Cohort, arm: &PanelArm, train_splits: &[Split], fit_s
     }
     let mut correct = Vec::new();
     let mut confidence = Vec::new();
+    let mut predictions = Vec::new();
     for (i, y) in prob.y_eval.iter().enumerate() {
         let (best, p) = post.row(i).iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).expect("classes");
+        predictions.push(best);
         correct.push(best == *y);
         confidence.push(p);
     }
@@ -132,7 +149,7 @@ pub fn score_panel_arm(c: &Cohort, arm: &PanelArm, train_splits: &[Split], fit_s
     if !served {
         notes.push("the gate refuses; accuracy below is what the probe WOULD score, not something this arm may serve".into());
     }
-    Ok(ArmResult {
+    let result = ArmResult {
         arm: arm.name.clone(),
         panel: sources.iter().map(|s| s.name().to_string()).collect(),
         panel_sha256: sources.iter().map(Source::sha256).collect(),
@@ -147,8 +164,22 @@ pub fn score_panel_arm(c: &Cohort, arm: &PanelArm, train_splits: &[Split], fit_s
             Err(r) => json!(r),
         },
         served,
+        runtime_gate: Value::Null,
         notes,
-    })
+    };
+    drop(panel);
+    Ok(Scored { result, cands, predictions })
+}
+
+/// Reads Arm 1's answers for `rows`; a row with no usable answer is `None`.
+pub fn read_predictions(c: &Cohort, rows: &[usize], path: &Path) -> Result<Vec<Option<usize>>> {
+    let text = std::fs::read_to_string(path).map_err(|e| Refusal::new(Code::ErrIo, format!("{}: {e}", path.display()), "the arm produced no predictions"))?;
+    let mut pred: HashMap<String, Option<usize>> = HashMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line).map_err(|e| Refusal::new(Code::ErrValidation, e.to_string(), "fix the prediction file"))?;
+        pred.insert(v["id"].as_str().unwrap_or_default().to_owned(), v["label"].as_u64().map(|l| l as usize));
+    }
+    Ok(rows.iter().map(|i| pred.get(&c.atoms[*i].id).copied().flatten()).collect())
 }
 
 /// Scores Arm 1's prediction file (`{"id","label","confidence"}` per line)
@@ -186,6 +217,7 @@ pub fn score_predictions(c: &Cohort, rows: &[usize], path: &Path, arm: &str) -> 
         sufficiency: None,
         gate: json!("none: this arm has no gate"),
         served: true,
+        runtime_gate: Value::Null,
         notes: vec![format!("{} of {} answered rows gave a confidence", conf.len(), answered)],
     })
 }

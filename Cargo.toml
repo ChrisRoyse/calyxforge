@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/autosense", "crates/autosense-assay", "crates/autosense-shadowbox", "crates/autosense-pipeline", "crates/autosense-kernel"]
+members = ["crates/autosense", "crates/autosense-assay", "crates/autosense-shadowbox", "crates/autosense-pipeline", "crates/autosense-kernel", "crates/autosense-ward"]
 
 [workspace.package]
 version = "0.1.0"

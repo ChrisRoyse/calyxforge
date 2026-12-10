@@ -22,6 +22,8 @@ pub enum Code {
     ErrStoreMissing,
     ErrStoreCorrupt,
     ErrLedgerChainBroken,
+    /// The runtime guard cannot be built or calibrated for this panel.
+    ErrGuardRefused,
     ErrValidation,
     ErrIo,
 }
