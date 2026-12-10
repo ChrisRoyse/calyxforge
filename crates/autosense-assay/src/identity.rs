@@ -16,6 +16,7 @@
 //! between instruments is invisible here. That limit is the paper's.
 
 use crate::mat::Mat;
+use rayon::prelude::*;
 
 #[derive(Debug, Clone)]
 pub struct Identity {
@@ -95,20 +96,31 @@ pub fn bound_rows(p: &Identity, which: &[usize], w: &[f64]) -> Vec<f64> {
 
 fn objective(p: &Identity, which: &[usize], w: &[f64], ridge: f64) -> (f64, Vec<f64>) {
     let q = p.query_item.len() as f64;
-    let mut f = 0.0;
-    let mut g = vec![0.0; w.len()];
-    for i in 0..p.query_item.len() {
-        let s = scores(p, which, w, i);
-        let top = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let lse = top + s.iter().map(|v| (v - top).exp()).sum::<f64>().ln();
-        let t = p.query_item[i];
-        f += s[t] - lse;
-        for (a, k) in which.iter().enumerate() {
-            let z = p.sims[*k].row(i);
-            let expect: f64 = s.iter().zip(z).map(|(sj, zj)| (sj - lse).exp() * zj).sum();
-            g[a] += z[t] - expect;
-        }
-    }
+    let (mut f, mut g) = (0..p.query_item.len())
+        .into_par_iter()
+        .map(|i| {
+            let s = scores(p, which, w, i);
+            let top = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lse = top + s.iter().map(|v| (v - top).exp()).sum::<f64>().ln();
+            let t = p.query_item[i];
+            let post: Vec<f64> = s.iter().map(|sj| (sj - lse).exp()).collect();
+            let g: Vec<f64> = which
+                .iter()
+                .map(|k| {
+                    let z = p.sims[*k].row(i);
+                    z[t] - post.iter().zip(z).map(|(pj, zj)| pj * zj).sum::<f64>()
+                })
+                .collect();
+            (s[t] - lse, g)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        // Summed serially in row order so the result does not depend on how
+        // the thread pool split the work.
+        .fold((0.0, vec![0.0; w.len()]), |(fa, mut ga), (fb, gb)| {
+            ga.iter_mut().zip(&gb).for_each(|(a, b)| *a += b);
+            (fa + fb, ga)
+        });
     f = f / q - 0.5 * ridge * w.iter().map(|v| v * v).sum::<f64>();
     for (ga, wa) in g.iter_mut().zip(w) {
         *ga = *ga / q - ridge * wa;
