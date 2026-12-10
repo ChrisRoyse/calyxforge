@@ -237,6 +237,7 @@ dependencies = [
  "autosense-assay",
  "autosense-kernel",
  "autosense-shadowbox",
+ "autosense-ward",
  "calyx-assay",
  "clap",
  "hex",
@@ -261,6 +262,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "autosense-ward"
+version = "0.1.0"
+dependencies = [
+ "calyx-core",
+ "calyx-ward",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -490,8 +490,11 @@ fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
     // 4. Frozen panels against the ledger.
     let frozen: Vec<Value> = entries.iter().filter(|e| e.subject == "panel-frozen").map(|e| e.payload["panel"].clone()).collect();
     let mut panels = Vec::new();
-    if let Ok(dir) = std::fs::read_dir(run.join("panel")) {
-        let mut files: Vec<PathBuf> = dir.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    // Every directory of the run whose name starts with `panel` (panel/, panel_b/, ...).
+    let mut panel_dirs: Vec<PathBuf> = std::fs::read_dir(run).map_err(io)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("panel"))).collect();
+    panel_dirs.sort();
+    for dir in panel_dirs {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).map_err(io)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
         files.sort();
         for f in files {
             let v = read_json(&f)?;
@@ -499,7 +502,7 @@ fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
             let hashes: Vec<String> = sources.iter().map(Source::sha256).collect();
             let listed = json!(hashes) == v["sha256"];
             let in_ledger = frozen.contains(&json!(hashes));
-            panels.push(json!({ "file": f.file_name().map(|n| n.to_string_lossy().to_string()), "senses": hashes.len(), "hashes_match_contents": listed, "recorded_in_ledger": in_ledger }));
+            panels.push(json!({ "file": f.strip_prefix(run).unwrap_or(&f).to_string_lossy().replace('\\', "/"), "senses": hashes.len(), "hashes_match_contents": listed, "recorded_in_ledger": in_ledger }));
         }
     }
     check("every panel file hashes to its listed senses and was recorded in the ledger", !panels.is_empty() && panels.iter().all(|p| p["hashes_match_contents"] == true && p["recorded_in_ledger"] == true), json!(panels));
