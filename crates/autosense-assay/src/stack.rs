@@ -157,23 +157,42 @@ pub fn stage_one(x_train: &Mat, x_eval: &Mat, task: &Task, opts: &StackOpts) -> 
     opts.seeds.par_iter().map(|s| stage_one_seed(x_train, x_eval, task, opts, *s)).collect()
 }
 
-/// `log2 q(y_i | readings)` on evaluation rows. With no readings, `q` is the
-/// training class prior (add-half smoothed so an unseen class is not `-inf`).
-fn held_out_log2(readings: &[&Reading], task: &Task, opts: &StackOpts, seed: u64) -> (Vec<f64>, usize) {
-    let ln2 = std::f64::consts::LN_2;
+/// Natural-log class posteriors `q(. | readings)` on evaluation rows. With no
+/// readings, `q` is the training class prior (add-half smoothed so an unseen
+/// class is not `-inf`).
+fn held_out_logp(readings: &[&Reading], task: &Task, opts: &StackOpts, seed: u64) -> (Mat, usize) {
     if readings.is_empty() {
         let mut counts = vec![0.5; task.classes];
         task.y_train.iter().for_each(|c| counts[*c] += 1.0);
         let total: f64 = counts.iter().sum();
-        return (task.y_eval.iter().map(|c| (counts[*c] / total).log2()).collect(), 0);
+        let row: Vec<f64> = counts.iter().map(|c| (c / total).ln()).collect();
+        return (Mat::from_rows(&vec![row; task.y_eval.len()]), 0);
     }
     let train = Mat::hcat(&readings.iter().map(|r| &r.train).collect::<Vec<_>>());
     let eval = Mat::hcat(&readings.iter().map(|r| &r.eval).collect::<Vec<_>>());
     let lam = select_lambda(&train, task.y_train, task.g_train, task.classes, opts, mix(seed, 3));
     let m = softmax::fit(&train, task.y_train, task.classes, lam);
-    let lp = m.log_probs(&eval);
-    let rows = task.y_eval.iter().enumerate().map(|(i, c)| lp.row(i)[*c] / ln2).collect();
-    (rows, usize::from(!m.converged) + readings.iter().map(|r| r.unconverged).sum::<usize>())
+    (m.log_probs(&eval), usize::from(!m.converged) + readings.iter().map(|r| r.unconverged).sum::<usize>())
+}
+
+/// `log2 q(y_i | readings)` on evaluation rows.
+fn held_out_log2(readings: &[&Reading], task: &Task, opts: &StackOpts, seed: u64) -> (Vec<f64>, usize) {
+    let (lp, unconverged) = held_out_logp(readings, task, opts, seed);
+    (task.y_eval.iter().enumerate().map(|(i, c)| lp.row(i)[*c] / std::f64::consts::LN_2).collect(), unconverged)
+}
+
+/// Class posteriors on evaluation rows, averaged over seeds: the predictor a
+/// panel unlocks. Rows sum to one.
+pub fn posteriors(task: &Task, joint: &[&[Reading]], opts: &StackOpts) -> (Mat, usize) {
+    let per_seed: Vec<(Mat, usize)> =
+        (0..opts.seeds.len()).into_par_iter().map(|s| held_out_logp(&joint.iter().map(|r| &r[s]).collect::<Vec<_>>(), task, opts, opts.seeds[s])).collect();
+    let mut out = Mat::zeros(task.y_eval.len(), task.classes);
+    let mut unconverged = 0;
+    for (lp, u) in &per_seed {
+        out.data.iter_mut().zip(&lp.data).for_each(|(o, v)| *o += v.exp() / per_seed.len() as f64);
+        unconverged += u;
+    }
+    (out, unconverged)
 }
 
 #[derive(Debug, Clone)]

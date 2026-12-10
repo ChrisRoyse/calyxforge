@@ -119,6 +119,37 @@ enum Cmd {
         #[arg(long)]
         prompt_sha256: String,
     },
+    /// Score panel arms on Eval-Certify with models fitted on the design
+    /// splits. A dry run of the sealed evaluation; opens nothing.
+    DryRunArms {
+        #[command(flatten)]
+        common: Common,
+        /// `name=path` (admitted panel file) or `name=path:unadmitted` (a
+        /// directory of instruments that was never admitted).
+        #[arg(long, value_delimiter = ',')]
+        arms: Vec<String>,
+        #[arg(long)]
+        accept_error_ceiling: Option<f64>,
+        #[arg(long)]
+        report: PathBuf,
+    },
+    /// Open Sealed-Final ONCE and score every arm on it. Irreversible.
+    OpenSealedTest {
+        #[command(flatten)]
+        common: Common,
+        #[arg(long, value_delimiter = ',')]
+        arms: Vec<String>,
+        /// Shell command for Arm 1; it reads $QUERIES (sealed shadows, no
+        /// labels) and writes predictions to $OUT.
+        #[arg(long)]
+        arm1_cmd: Option<String>,
+        #[arg(long)]
+        accept_error_ceiling: Option<f64>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        confirm_single_use: bool,
+    },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
         #[command(flatten)]
@@ -295,6 +326,98 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
         "certified_bits_before": before.certified_bits, "certified_bits_after": after.certified_bits, "eval_entropy_bits": after.eval_entropy_bits }))
 }
 
+fn parse_arms(arms: &[String]) -> Result<Vec<autosense_pipeline::sealed_test::PanelArm>> {
+    arms.iter()
+        .map(|a| {
+            let (name, rest) = a.split_once('=').ok_or_else(|| Refusal::new(Code::ErrValidation, format!("arm '{a}' is not name=path"), "use name=path"))?;
+            let (path, admitted) = match rest.strip_suffix(":unadmitted") {
+                Some(p) => (p, false),
+                None => (rest, true),
+            };
+            Ok(autosense_pipeline::sealed_test::PanelArm { name: name.into(), path: path.into(), admitted })
+        })
+        .collect()
+}
+
+fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &Path) -> Result<Value> {
+    let store = Store::open_ro(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
+    let results = parse_arms(arms)?
+        .iter()
+        .map(|a| autosense_pipeline::sealed_test::score_panel_arm(&c, a, &[Split::DesignTrain, Split::DesignSelect], Split::DesignSelect, Split::EvalCertify, accept))
+        .collect::<Result<Vec<_>>>()?;
+    let body = json!({ "status": "dry-run", "split": "eval-certify", "arms": results });
+    std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
+    Ok(json!({ "status": "dry-run", "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "accuracy": r.accuracy.as_ref().map(|a| a.mean), "ece": r.ece})).collect::<Vec<_>>() }))
+}
+
+fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool) -> Result<Value> {
+    use autosense_pipeline::sealed_test::{ArmResult, load_arm, merkle_root, score_panel_arm, score_predictions};
+    let store = Store::open_rw(&common.store)?;
+    let ledger = Ledger::new(&store);
+    ledger.verify_chain()?;
+    let arms = parse_arms(arms)?;
+    // 1. Every arm must load on the non-sealed splits before the seal is spent.
+    {
+        let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
+        for a in &arms {
+            let (sources, base) = load_arm(a)?;
+            for s in &sources {
+                if let Err(e) = s.reading(&c, &base) {
+                    // A frozen instrument that refuses is recorded later; an admitted one must load.
+                    if a.admitted {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+    std::fs::create_dir_all(out).map_err(io)?;
+    // 2. Open. CONSUMED and its ledger entry are committed inside before any id is returned.
+    let atoms: Vec<autosense::split::AtomRef> = std::fs::read_to_string(common.data.join("atoms.jsonl"))
+        .map_err(io)?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).map_err(io))
+        .collect::<Result<_>>()?;
+    let ids = autosense::sealed::open_sealed(&store, &common.dataset, &atoms, confirm)?;
+    let c = Cohort::with_sealed(&common.data, &store, &common.dataset, ids)?;
+    let sealed = c.rows(Split::SealedFinal);
+    let train = [Split::DesignTrain, Split::DesignSelect, Split::EvalCertify];
+    // 3. Score. A failure from here on is recorded in the verdict, not retried.
+    let mut results: Vec<ArmResult> = Vec::new();
+    let mut failures = Vec::new();
+    for a in &arms {
+        match score_panel_arm(&c, a, &train, Split::EvalCertify, Split::SealedFinal, accept) {
+            Ok(r) => results.push(r),
+            Err(e) => failures.push(json!({ "arm": a.name, "refusal": e })),
+        }
+    }
+    if let Some(cmd) = arm1_cmd {
+        let queries = out.join("sealed_queries.jsonl");
+        let preds = out.join("arm1_predictions.jsonl");
+        let body: String = sealed.iter().map(|i| { let a = &c.atoms[*i]; json!({ "id": a.id, "table": a.table, "text": a.text, "graph": a.graph }).to_string() + "\n" }).collect();
+        std::fs::write(&queries, body).map_err(io)?;
+        let status = Command::new("sh").arg("-c").arg(cmd).env("QUERIES", &queries).env("OUT", &preds).status().map_err(io)?;
+        match if status.success() { score_predictions(&c, &sealed, &preds, "arm1") } else { Err(Refusal::new(Code::ErrIo, format!("arm 1 command exited with {status}"), "none: the seal is spent")) } {
+            Ok(r) => results.push(r),
+            Err(e) => failures.push(json!({ "arm": "arm1", "refusal": e })),
+        }
+    }
+    // 4. One verdict.
+    let root = merkle_root(&results);
+    let verdict = json!({ "dataset": common.dataset, "split": "sealed-final", "rows": sealed.len(), "accept_error_ceiling": accept, "arms": results, "failures": failures, "merkle_root": root, "sealed_consumed": true });
+    let bytes = serde_json::to_vec_pretty(&verdict).map_err(io)?;
+    std::fs::write(out.join("sealed_verdict.json"), &bytes).map_err(io)?;
+    let mut batch = store.batch();
+    batch.put(Cf::SealedVerdicts, format!("{}\x1fverdict", common.dataset).as_bytes(), &bytes)?;
+    batch.commit()?;
+    ledger.append(EntryKind::Note, "sealed-verdict", json!({ "merkle_root": root, "arms": results.iter().map(|r| &r.arm).collect::<Vec<_>>(), "failures": failures.len() }))?;
+    Ok(json!({ "status": "sealed-evaluated", "merkle_root": root, "failures": failures,
+        "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "coverage": r.coverage, "accuracy": r.accuracy.as_ref().map(|a| [a.lower, a.mean, a.upper]), "ece": r.ece,
+            "certified_bits": r.sufficiency.as_ref().map(|s| s.certified_bits), "entropy": r.sufficiency.as_ref().map(|s| s.eval_entropy_bits)})).collect::<Vec<_>>() }))
+}
+
 fn describe_inputs(common: &Common) -> Result<Value> {
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::DesignTrain])?;
@@ -432,6 +555,8 @@ fn main() -> ExitCode {
         Cmd::MineCollisions { common, panel, split, keep, out } => mine_collisions(&common, &panel, &split, keep, &out),
         Cmd::DescribeInputs { common } => describe_inputs(&common),
         Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),
+        Cmd::DryRunArms { common, arms, accept_error_ceiling, report } => dry_run_arms(&common, &arms, accept_error_ceiling, &report),
+        Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use } => open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report),
     };
     match out {
