@@ -105,7 +105,10 @@ kernel|gate|dryrun|arm1try|sealed)
   [ -f "$RUN/panel_n/arm3a_noreplay.json" ] && ARMS="$ARMS,arm3a_noreplay=$RUN/panel_n/arm3a_noreplay.json"
   ARM1=". .venv/bin/activate; python code/arm1_code.py --store $STORE --data $DATA --dataset $D --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER"
   case "$1" in
-  kernel) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
+  # The PRD's test is "kernel fraction strictly decreases after admitting invented senses": the 9 form-only
+  # baseline sensors (Arm 2's frozen panel, unadmitted) are the before; every admitted panel is an after.
+  kernel) $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --report "$RUN/kernel_baseline.json" | cut -c1-600; echo
+    for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
   gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
   arm1try)
