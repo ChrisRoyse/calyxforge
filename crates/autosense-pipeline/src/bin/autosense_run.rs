@@ -821,10 +821,11 @@ fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, t
     };
     let rows = |splits: &[Split]| -> Vec<(String, Vec<f32>)> { splits.iter().flat_map(|s| c.rows(*s)).map(|i| (c.atoms[i].id.clone(), vector(i))).collect() };
     let corpus = rows(&[Split::DesignTrain, Split::DesignSelect]);
-    let n_train = c.rows(Split::DesignTrain).len();
-    let design_queries: Vec<usize> = (n_train..corpus.len()).collect();
+    let group: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| c.rows(*s)).map(|i| c.group[i]).collect();
+    // Every design row is a refinement query, searched against the other lineage groups.
+    let design_queries: Vec<usize> = (0..corpus.len()).collect();
     let queries = rows(&[Split::EvalCertify]);
-    let report = autosense_kernel::measure(&corpus, &design_queries, &queries, knn, top_k, recall_gate).map_err(|e| Refusal::new(Code::ErrValidation, e, "inspect the panel readings"))?;
+    let report = autosense_kernel::measure(&corpus, &group, &design_queries, &queries, knn, top_k, recall_gate).map_err(|e| Refusal::new(Code::ErrValidation, e, "inspect the panel readings"))?;
     let body = json!({ "status": "kernel", "dataset": common.dataset, "panel": sources.iter().map(Source::name).collect::<Vec<_>>(), "panel_sha256": sources.iter().map(Source::sha256).collect::<Vec<_>>(), "kernel": report });
     std::fs::write(report_path, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
     Ledger::new(&store).append(EntryKind::Note, "measure-kernel", body.clone())?;

@@ -15,7 +15,7 @@ run() { # file, sed expression, cargo test arguments...
   git checkout -q -- "$f"
 }
 # Sanity: with no fault planted every suite must pass, or "killed" means nothing.
-for t in "-p autosense-pipeline --test runtime_gate" "-p autosense --lib oracle" "-p autosense-ward" "-p autosense-pipeline --test gate_fresh_world"          "-p autosense-pipeline --test sandbox" "-p autosense-assay --test identity_fit" "-p autosense-pipeline --test phase3_units"; do
+for t in "-p autosense-pipeline --test runtime_gate" "-p autosense --lib oracle" "-p autosense-ward" "-p autosense-pipeline --test gate_fresh_world"          "-p autosense-pipeline --test sandbox" "-p autosense-assay --test identity_fit" "-p autosense-pipeline --test phase3_units" "-p autosense-kernel"; do
   cargo test -q --release --target-dir target-mut $t >/dev/null 2>&1 && echo "clean pass   $t" || { echo "CLEAN RUN FAILS: $t"; exit 1; }
 done
 T=(-p autosense-pipeline --test runtime_gate)
@@ -58,3 +58,6 @@ run $S 's/        if score >= DELTA_BITS \&\& best.is_none_or(|b| better(b.1)) {
 # Redundancy interval over lineage groups (added 2026-12-11): treating each sampled row as its own group must be caught.
 R=crates/autosense-pipeline/src/redundancy.rs
 run $R 's/            pick.iter().map(|i| (group\[\*i\], None)).collect(),/            pick.iter().map(|i| (*i, None)).collect(),/' -p autosense-pipeline --test gate_fresh_world
+# Kernel refinement queries must exclude their own lineage group (added 2026-12-11).
+K=crates/autosense-kernel/src/lib.rs
+run $K 's/(0..vecs.len()).filter(|j| group\[\*j\] != group\[i\])/(0..vecs.len()).filter(|j| *j != i)/' -p autosense-kernel

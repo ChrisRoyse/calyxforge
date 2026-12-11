@@ -18,8 +18,11 @@
 //!
 //! Reaching the gate follows Lodestar's own route: the kernel from the
 //! pipeline (default target fraction) is refined with recall support, the
-//! corpus rows that are top-k neighbours of DESIGN queries (Design-Select rows
-//! searched against the rest of the corpus). Support is added for more and
+//! corpus rows that are top-k neighbours of DESIGN queries. A design query is
+//! a corpus row searched against the corpus rows of every OTHER lineage group:
+//! the queries that score the kernel come from lineage groups the corpus has
+//! never seen, so a refinement query that may match its own group's rows
+//! collects support no scoring query can use. Support is added for more and
 //! more design queries until recall on the held-out Eval-Certify queries meets
 //! the gate. The queries that grow the kernel are never the queries that
 //! score it.
@@ -64,7 +67,7 @@ pub struct KernelReport {
     pub kernel_fraction_at_gate: f64,
 }
 
-pub const SUPPORT_STEPS: [usize; 10] = [0, 25, 50, 100, 200, 400, 800, 1600, 3200, usize::MAX];
+pub const SUPPORT_STEPS: [usize; 12] = [0, 25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, usize::MAX];
 
 fn unit(v: &[f32]) -> Vec<f32> {
     let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -79,9 +82,21 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// `corpus` and `queries` are `(atom id, reading)` with one width.
-/// `design_queries` are indices into `corpus` (the Design-Select rows).
-pub fn measure(corpus: &[(String, Vec<f32>)], design_queries: &[usize], queries: &[(String, Vec<f32>)], knn: usize, top_k: usize, recall_gate: f64) -> Result<KernelReport, String> {
+/// The `top_k` corpus rows nearest to corpus row `i` among rows of other
+/// lineage groups, ties broken by `key`.
+pub fn support_of(i: usize, vecs: &[Vec<f32>], group: &[usize], key: &[String], top_k: usize) -> Vec<usize> {
+    let mut s: Vec<(usize, f32)> = (0..vecs.len()).filter(|j| group[*j] != group[i]).map(|j| (j, dot(&vecs[i], &vecs[j]))).collect();
+    s.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| key[a.0].cmp(&key[b.0])));
+    s.iter().take(top_k).map(|(j, _)| *j).collect()
+}
+
+/// `corpus` and `queries` are `(atom id, reading)` with one width; `group` is
+/// the lineage group of each corpus row. `design_queries` are indices into
+/// `corpus`.
+pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &[usize], queries: &[(String, Vec<f32>)], knn: usize, top_k: usize, recall_gate: f64) -> Result<KernelReport, String> {
+    if group.len() != corpus.len() {
+        return Err(format!("{} lineage groups for {} corpus rows", group.len(), corpus.len()));
+    }
     let dim = corpus.first().map_or(0, |c| c.1.len());
     let ids: Vec<CxId> = corpus.iter().map(|(id, _)| CxId::from_input(id.as_bytes(), 1, b"autosense")).collect();
     let vecs: Vec<Vec<f32>> = corpus.iter().map(|(_, v)| unit(v)).collect();
@@ -125,18 +140,12 @@ pub fn measure(corpus: &[(String, Vec<f32>)], design_queries: &[usize], queries:
         queries.iter().zip(&qvecs).map(|((id, _), v)| RecallQuery { cx_id: CxId::from_input(id.as_bytes(), 1, b"autosense"), vector: v.clone() }).collect(),
     );
 
-    // Top-k corpus rows of each design query (itself excluded), ties broken
-    // by id text as Calyx breaks them. Queries are taken in id order.
+    // Top-k corpus rows of each design query (its own lineage group excluded),
+    // ties broken by id text as Calyx breaks them. Queries are taken in id order.
+    let key: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
     let mut design: Vec<usize> = design_queries.to_vec();
-    design.sort_by_key(|i| ids[*i].to_string());
-    let support: Vec<Vec<CxId>> = design
-        .par_iter()
-        .map(|&i| {
-            let mut s: Vec<(usize, f32)> = (0..vecs.len()).filter(|j| *j != i).map(|j| (j, dot(&vecs[i], &vecs[j]))).collect();
-            s.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| ids[a.0].to_string().cmp(&ids[b.0].to_string())));
-            s.iter().take(top_k).map(|(j, _)| ids[*j]).collect()
-        })
-        .collect();
+    design.sort_by(|a, b| key[*a].cmp(&key[*b]));
+    let support: Vec<Vec<CxId>> = design.par_iter().map(|&i| support_of(i, &vecs, group, &key, top_k).into_iter().map(|j| ids[j]).collect()).collect();
 
     let params = KernelParams::default();
     let base = build_kernel_pipeline(&graph, &ids, &params).map_err(err)?;
