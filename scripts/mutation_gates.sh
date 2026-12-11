@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Plants one fault at a time in the runtime gate, the Ward wrapper and the
 # oracle audit, and expects the named tests to FAIL. A fault the tests do not
-# notice is printed as SURVIVED. Files are restored by git. Builds into
+# notice is printed as SURVIVED. Files are restored by git. Builds (release: the
+# 20,000-resample intervals make debug test runs take hours) into
 # target-mut so no binary a run is using is ever replaced by a faulty one.
 set -uo pipefail
 G=crates/autosense-pipeline/src/runtime_gate.rs; O=crates/autosense/src/oracle.rs; W=crates/autosense-ward/src/lib.rs
@@ -9,12 +10,13 @@ run() { # file, sed expression, cargo test arguments...
   local f=$1 expr=$2; shift 2
   sed -i "$expr" "$f"
   if git diff --quiet -- "$f"; then echo "NOT_APPLIED  $f  $expr"; return; fi
-  if cargo test -q --target-dir target-mut "$@" >/dev/null 2>&1; then echo "SURVIVED     $f  $expr"; else echo "killed       $f  $expr"; fi
+  timeout 3600 cargo test -q --release --target-dir target-mut "$@" >/dev/null 2>&1; local rc=$?
+  if [ $rc -eq 0 ]; then echo "SURVIVED     $f  $expr"; elif [ $rc -eq 124 ]; then echo "TIMEOUT      $f  $expr"; else echo "killed       $f  $expr"; fi
   git checkout -q -- "$f"
 }
 # Sanity: with no fault planted every suite must pass, or "killed" means nothing.
-for t in "-p autosense-pipeline --test runtime_gate" "-p autosense --lib oracle" "-p autosense-ward"; do
-  cargo test -q --target-dir target-mut $t >/dev/null 2>&1 && echo "clean pass   $t" || { echo "CLEAN RUN FAILS: $t"; exit 1; }
+for t in "-p autosense-pipeline --test runtime_gate" "-p autosense --lib oracle" "-p autosense-ward" "-p autosense-pipeline --test gate_fresh_world"          "-p autosense-pipeline --test sandbox" "-p autosense-assay --test identity_fit" "-p autosense-pipeline --test phase3_units"; do
+  cargo test -q --release --target-dir target-mut $t >/dev/null 2>&1 && echo "clean pass   $t" || { echo "CLEAN RUN FAILS: $t"; exit 1; }
 done
 T=(-p autosense-pipeline --test runtime_gate)
 # Not planted: dropping the text length prefix in content_address. The table and graph are fixed-size arrays and the text is last,
