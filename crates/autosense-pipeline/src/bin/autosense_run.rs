@@ -459,7 +459,7 @@ fn sha256_of(path: &Path) -> Result<String> {
 }
 
 fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
-    use autosense_pipeline::sealed_test::{ArmResult, merkle_root};
+    use autosense_pipeline::sealed_test::{ArmResult, merkle_root, merkle_root_values};
     let store = Store::open_ro(&common.store)?;
     let mut checks: Vec<Value> = Vec::new();
     let mut check = |name: &str, ok: bool, detail: Value| checks.push(json!({ "check": name, "ok": ok, "detail": detail }));
@@ -530,8 +530,11 @@ fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
     if consumed {
         let bytes = std::fs::read(&verdict_path).map_err(io)?;
         let v: Value = serde_json::from_slice(&bytes).map_err(io)?;
-        let arms: Vec<ArmResult> = serde_json::from_value(v["arms"].clone()).map_err(io)?;
-        let root = merkle_root(&arms);
+        let root = match v.get("wire_format").and_then(Value::as_u64) {
+            None => merkle_root(&serde_json::from_value::<Vec<ArmResult>>(v["arms"].clone()).map_err(io)?),
+            Some(2) => merkle_root_values(v["arms"].as_array().map(Vec::as_slice).unwrap_or(&[])),
+            Some(other) => format!("unknown wire format {other}"),
+        };
         let in_store = store.get(Cf::SealedVerdicts, format!("{}\x1fverdict", common.dataset).as_bytes())?;
         let in_ledger = entries.iter().filter(|e| e.subject == "sealed-verdict").map(|e| e.payload["merkle_root"].clone()).collect::<Vec<_>>();
         check("sealed verdict's Merkle root recomputed from its arms equals the stated root", json!(root) == v["merkle_root"], json!({ "recomputed": root, "stated": v["merkle_root"] }));
@@ -564,7 +567,7 @@ fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &
 }
 
 fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool, no_runtime_gate: bool) -> Result<Value> {
-    use autosense_pipeline::sealed_test::{ArmResult, Scored, load_arm, merkle_root, read_predictions, score_panel_arm_full, score_predictions};
+    use autosense_pipeline::sealed_test::{ArmResult, Scored, WIRE_FORMAT, load_arm, merkle_root_values, read_predictions, score_panel_arm_full, score_predictions};
     if !cfg!(feature = "ward") && !no_runtime_gate {
         return Err(Refusal::new(Code::ErrValidation, "this binary cannot run the Ward guard, and the seal can be opened once", "use the binary built with --features ward, or pass --no-runtime-gate to open without it"));
     }
@@ -637,8 +640,9 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
     let mut results: Vec<ArmResult> = scored.into_iter().map(|s| s.result).collect();
     results.extend(arm1.map(|a| a.0));
     // 4. One verdict.
-    let root = merkle_root(&results);
-    let verdict = json!({ "dataset": common.dataset, "split": "sealed-final", "rows": sealed.len(), "accept_error_ceiling": accept, "arms": results, "failures": failures, "merkle_root": root, "sealed_consumed": true });
+    let arm_values: Vec<Value> = results.iter().map(serde_json::to_value).collect::<std::result::Result<_, _>>().map_err(io)?;
+    let root = merkle_root_values(&arm_values);
+    let verdict = json!({ "dataset": common.dataset, "split": "sealed-final", "wire_format": WIRE_FORMAT, "rows": sealed.len(), "accept_error_ceiling": accept, "arms": arm_values, "failures": failures, "merkle_root": root, "sealed_consumed": true });
     let bytes = serde_json::to_vec_pretty(&verdict).map_err(io)?;
     std::fs::write(out.join("sealed_verdict.json"), &bytes).map_err(io)?;
     let mut batch = store.batch();

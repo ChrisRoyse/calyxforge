@@ -8,7 +8,7 @@ use autosense_pipeline::collisions::mine;
 use autosense_pipeline::dsl::{Expr, Spec};
 use autosense_pipeline::llm_import::{Ctx, import};
 use autosense_pipeline::search::word_fields;
-use autosense_pipeline::sealed_test::{ArmResult, binary_readout, ece, merkle_root, score_predictions};
+use autosense_pipeline::sealed_test::{ArmResult, binary_readout, ece, merkle_root, merkle_root_values, score_predictions};
 use autosense_pipeline::sleep::Cand;
 use autosense_shadowbox::generate;
 use serde_json::json;
@@ -236,4 +236,24 @@ fn the_screen_seats_the_largest_or_the_smallest_sufficient_gain_and_never_one_be
     assert_eq!(pick(&[(1, 0.049), (2, -0.3)], ScreenOrder::WeakestFirst), None);
     assert_eq!(pick(&[(1, 0.049), (2, -0.3)], ScreenOrder::StrongestFirst), None);
     assert_eq!(pick(&[(4, f64::NAN), (6, 0.05)], ScreenOrder::WeakestFirst), Some(6));
+}
+
+/// Wire format 2: the root is over the arm values as stored. Writing the
+/// verdict to bytes and reading it back must give the same root; adding a key
+/// to a stored arm (what a later struct field would do) must move it; arm order
+/// must not.
+#[test]
+fn format_two_root_is_over_stored_values_and_survives_a_round_trip() {
+    let arms: Vec<serde_json::Value> = vec![
+        serde_json::json!({"arm": "b", "accuracy": {"lower": 0.1, "mean": 0.2333333333333333, "upper": 0.3}, "rows": 7}),
+        serde_json::json!({"arm": "a", "ece": 0.012345678901234567, "served": false}),
+    ];
+    let root = merkle_root_values(&arms);
+    let bytes = serde_json::to_vec_pretty(&serde_json::json!({"wire_format": 2, "arms": arms})).unwrap();
+    let back: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(root, merkle_root_values(back["arms"].as_array().unwrap()));
+    assert_eq!(root, merkle_root_values(&[arms[1].clone(), arms[0].clone()]));
+    let mut grown = arms.clone();
+    grown[0]["binary"] = serde_json::Value::Null;
+    assert_ne!(root, merkle_root_values(&grown));
 }

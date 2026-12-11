@@ -292,11 +292,18 @@ pub fn score_predictions(c: &Cohort, rows: &[usize], path: &Path, arm: &str) -> 
     })
 }
 
-/// SHA-256 Merkle root over the JSON of each result, in arm-name order.
-pub fn merkle_root(results: &[ArmResult]) -> String {
-    let mut sorted: Vec<&ArmResult> = results.iter().collect();
-    sorted.sort_by(|a, b| a.arm.cmp(&b.arm));
-    let mut level: Vec<Vec<u8>> = sorted.iter().map(|r| Sha256::digest(serde_json::to_vec(r).expect("serialisable")).to_vec()).collect();
+/// Wire format of a sealed verdict.
+///
+/// * absent (format 1): the root is over each arm re-serialised through the
+///   current `ArmResult` struct (`merkle_root`). A field added to the struct
+///   later changes that serialisation; keys absent when written stay absent
+///   when read back (d202db0), which is the only reason old verdicts still verify.
+/// * 2: the root is over each arm's JSON value exactly as stored, keys sorted,
+///   floats round-tripped (`merkle_root_values`). The Rust struct plays no
+///   part, so no later change to it can move a stored root.
+pub const WIRE_FORMAT: u64 = 2;
+
+fn tree(mut level: Vec<Vec<u8>>) -> String {
     if level.is_empty() {
         return hex::encode(Sha256::digest(b""));
     }
@@ -304,4 +311,18 @@ pub fn merkle_root(results: &[ArmResult]) -> String {
         level = level.chunks(2).map(|p| Sha256::digest([p[0].as_slice(), p.get(1).unwrap_or(&p[0]).as_slice()].concat()).to_vec()).collect();
     }
     hex::encode(&level[0])
+}
+
+/// Format 2: SHA-256 Merkle root over each stored arm value, in arm-name order.
+pub fn merkle_root_values(arms: &[Value]) -> String {
+    let mut sorted: Vec<&Value> = arms.iter().collect();
+    sorted.sort_by(|a, b| a["arm"].as_str().unwrap_or("").cmp(b["arm"].as_str().unwrap_or("")));
+    tree(sorted.iter().map(|v| Sha256::digest(serde_json::to_vec(v).expect("serialisable")).to_vec()).collect())
+}
+
+/// Format 1 (legacy): SHA-256 Merkle root over the JSON of each result, in arm-name order.
+pub fn merkle_root(results: &[ArmResult]) -> String {
+    let mut sorted: Vec<&ArmResult> = results.iter().collect();
+    sorted.sort_by(|a, b| a.arm.cmp(&b.arm));
+    tree(sorted.iter().map(|r| Sha256::digest(serde_json::to_vec(r).expect("serialisable")).to_vec()).collect())
 }
