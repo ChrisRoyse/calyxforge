@@ -79,10 +79,12 @@ def stage_trace(args):
             return pkg, "kept"
         # Tests that pass untraced but fail under the tracer (too slow, or they watch reference counts) are left
         # untraced: at most UNTRACED_MAX of the suite, decided from the unpatched suite alone. The list is written
-        # once and reused, so a second run of this stage traces exactly the same tests.
+        # once and reused, so a second run of this stage traces exactly the same tests. A slow test can pass once and
+        # time out the next time under the tracer, so the list may grow over up to three runs, never past the cap.
         known = os.path.join(args.untraced_from or args.out, f"{pkg}.untraced.json")
         untraced = json.load(open(known)) if os.path.exists(known) else None
-        for attempt in (0, 1):
+        given = untraced is not None
+        for attempt in (0, 1, 2):
             req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
             try:
                 p = sandbox(args.image, ["python", "/tools/trace_runner.py"], json.dumps(req), timeout=7200)
@@ -96,12 +98,13 @@ def stage_trace(args):
                 break
             failing = sorted(f[0] for f in r["failures"])
             allowed = max(1, int(UNTRACED_MAX * base[pkg]["passed"]))
-            if attempt == 0 and untraced is None and not r["collect_errors"] and 0 < len(failing) <= allowed and r["counts"]["passed"] + len(failing) == base[pkg]["passed"]:
-                untraced = failing
+            grown = sorted(set(untraced or []) | set(failing))
+            if attempt < 2 and not given and not r["collect_errors"] and failing and len(grown) <= allowed and r["counts"]["passed"] + len(failing) == want:
+                untraced = grown
                 continue
             # The traced suite must otherwise be the suite the oracle ran: same tests passing, none newly failing.
             return pkg, (f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs expected {want}; failures {r['failures'][:3]}; "
-                         f"failing tests {len(failing)} (allowed untraced {allowed}); collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced list {'given' if untraced is not None else 'none'}")
+                         f"failing tests {len(failing)} (allowed untraced {allowed}); collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced so far {len(untraced or [])}; list {'given' if given else 'built here'}")
         json.dump(untraced or [], open(os.path.join(args.out, f"{pkg}.untraced.json"), "w"))
         r["untraced_tests"] = untraced or []
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
