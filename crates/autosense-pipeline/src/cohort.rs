@@ -159,6 +159,19 @@ impl Cohort {
         assemble(data, &of)
     }
 
+    /// The same rows with the label collapsed to the decision anchor Y_bin:
+    /// 1 where the label is `positive`, 0 elsewhere.
+    pub fn decision(&self, positive: usize) -> Self {
+        Self {
+            atoms: self.atoms.clone(),
+            y: self.y.iter().map(|y| usize::from(*y == positive)).collect(),
+            group: self.group.clone(),
+            group_name: self.group_name.clone(),
+            item: self.item.clone(),
+            split: self.split.clone(),
+        }
+    }
+
     pub fn rows(&self, split: Split) -> Vec<usize> {
         (0..self.split.len()).filter(|i| self.split[*i] == split).collect()
     }

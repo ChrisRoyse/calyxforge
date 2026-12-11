@@ -61,6 +61,11 @@ pub struct ArmResult {
     /// The two-tier runtime gate's results for this arm's answers, or why there is none.
     #[serde(default)]
     pub runtime_gate: Value,
+    /// The same two-tier gate on the decision anchor Y_bin (PRD 5.3): the claim
+    /// guarded is "passes" or "does not pass". Absent on records written before
+    /// this field existed, and written back without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_gate: Option<Value>,
     pub notes: Vec<String>,
 }
 
@@ -75,6 +80,8 @@ pub struct Scored {
     pub cands: Vec<Cand>,
     /// The arm's answer for each row of the evaluated split, in row order.
     pub predictions: Vec<usize>,
+    /// The arm's decision-anchor answer per row (1 = positive class), when the cohort names one.
+    pub decisions: Option<Vec<usize>>,
 }
 
 thread_local! {
@@ -232,12 +239,14 @@ pub fn score_panel_arm_full(c: &Cohort, arm: &PanelArm, train_splits: &[Split], 
         served,
         binary: Some(Value::Null),
         runtime_gate: Value::Null,
+        decision_gate: None,
         notes,
     };
     let mut result = result;
     result.binary_from(&post.data, classes, &prob.y_eval, &prob.g_eval);
     drop(panel);
-    Ok(Scored { result, cands, predictions })
+    let decisions = BINARY_POSITIVE.with(|b| b.get()).filter(|k| *k < classes).map(|k| (0..prob.y_eval.len()).map(|i| usize::from(post.data[i * classes + k] >= 0.5)).collect());
+    Ok(Scored { result, cands, predictions, decisions })
 }
 
 /// Reads Arm 1's answers for `rows`; a row with no usable answer is `None`.
@@ -288,6 +297,7 @@ pub fn score_predictions(c: &Cohort, rows: &[usize], path: &Path, arm: &str) -> 
         served: true,
         binary: Some(Value::Null),
         runtime_gate: Value::Null,
+        decision_gate: None,
         notes: vec![format!("{} of {} answered rows gave a confidence", conf.len(), answered)],
     })
 }

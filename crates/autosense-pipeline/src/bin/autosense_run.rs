@@ -400,8 +400,15 @@ fn judge(c: &Cohort, gate: &autosense_pipeline::ward_gate::WardGate, cands: &[Ca
 
 #[cfg(feature = "ward")]
 fn attach_gates(c: &Cohort, dataset: &str, scored: &mut [autosense_pipeline::sealed_test::Scored], rows: &[usize], arm1: Option<(&mut autosense_pipeline::sealed_test::ArmResult, Vec<Option<usize>>)>) {
+    // Two guards per arm. `runtime_gate` guards the full diagnostic label; `decision_gate` guards the
+    // decision anchor Y_bin (PRD 5.3), the claim a deployment acts on. Each is fitted on the design
+    // splits with its own labels and judged on `rows`.
+    let positive = autosense_pipeline::sealed_test::BINARY_POSITIVE.with(|b| b.get());
+    let decision = positive.map(|k| (k, c.decision(k), format!("{dataset}#y_bin")));
     let mut first: Option<usize> = None;
+    let mut first_d: Option<usize> = None;
     let mut gates = Vec::new();
+    let mut gates_d = Vec::new();
     for (i, s) in scored.iter_mut().enumerate() {
         let gate = fit_gate(c, dataset, s);
         s.result.runtime_gate = match &gate {
@@ -412,6 +419,18 @@ fn attach_gates(c: &Cohort, dataset: &str, scored: &mut [autosense_pipeline::sea
             first = Some(i);
         }
         gates.push(gate.ok());
+        if let Some((_, cb, name)) = &decision {
+            let gate = fit_gate(cb, name, s);
+            s.result.decision_gate = Some(match (&gate, &s.decisions) {
+                (Ok(g), Some(d)) => judge(cb, g, &s.cands, rows, &d.iter().map(|p| Some(*p)).collect::<Vec<_>>()),
+                (Ok(_), None) => json!({ "status": "not built", "reason": "the arm gave no decision answers" }),
+                (Err(v), _) => v.clone(),
+            });
+            if gate.is_ok() && first_d.is_none() {
+                first_d = Some(i);
+            }
+            gates_d.push(gate.ok());
+        }
     }
     if let Some((result, answers)) = arm1 {
         result.runtime_gate = match first {
@@ -422,6 +441,17 @@ fn attach_gates(c: &Cohort, dataset: &str, scored: &mut [autosense_pipeline::sea
             }
             None => json!({ "status": "not built", "reason": "no arm has a panel the gate can be built on" }),
         };
+        if let Some((k, cb, _)) = &decision {
+            result.decision_gate = Some(match first_d {
+                Some(i) => {
+                    let binary: Vec<Option<usize>> = answers.iter().map(|a| a.map(|l| usize::from(l == *k))).collect();
+                    let mut v = judge(cb, gates_d[i].as_ref().expect("fitted"), &scored[i].cands, rows, &binary);
+                    v["judged_through_panel_of"] = json!(scored[i].result.arm);
+                    v
+                }
+                None => json!({ "status": "not built", "reason": "no arm has a panel the decision gate can be built on" }),
+            });
+        }
     }
 }
 
@@ -441,9 +471,18 @@ fn gate_probe(common: &Common, arm: &str, report: &Path) -> Result<Value> {
     let arm = parse_arms(&[arm.to_string()])?.remove(0);
     let (sources, base) = autosense_pipeline::sealed_test::load_arm(&arm)?;
     let cands = readings(&sources, &c, &base)?;
-    let gate = autosense_pipeline::ward_gate::WardGate::fit(&c, &cands, &common.dataset)?;
-    let probe = gate.probe(&c, &cands, &c.rows(Split::DesignSelect))?;
-    let body = json!({ "status": "gate-probe", "dataset": common.dataset, "arm": arm.name, "split": "design-select", "guard": gate.report, "probe": probe });
+    let one = |c: &Cohort, name: &str| -> Value {
+        match autosense_pipeline::ward_gate::WardGate::fit(c, &cands, name).and_then(|g| Ok(json!({ "status": "fitted", "guard": g.report, "probe": g.probe(c, &cands, &c.rows(Split::DesignSelect))? }))) {
+            Ok(v) => v,
+            Err(e) => json!({ "status": "refused", "refusal": e }),
+        }
+    };
+    let diagnostic = one(&c, &common.dataset);
+    let decision = match autosense_pipeline::sealed_test::binary_positive_class(&common.data) {
+        Some(k) => one(&c.decision(k), &format!("{}#y_bin", common.dataset)),
+        None => json!({ "status": "not built", "reason": "the cohort names no decision anchor" }),
+    };
+    let body = json!({ "status": "gate-probe", "dataset": common.dataset, "arm": arm.name, "split": "design-select", "diagnostic_label": diagnostic, "decision_anchor": decision });
     std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
     Ok(body)
 }
@@ -563,7 +602,7 @@ fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &
     let results: Vec<_> = scored.into_iter().map(|s| s.result).collect();
     let body = json!({ "status": "dry-run", "split": "eval-certify", "arms": results });
     std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
-    Ok(json!({ "status": "dry-run", "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "accuracy": r.accuracy.as_ref().map(|a| a.mean), "ece": r.ece, "runtime_gate": r.runtime_gate["result"]})).collect::<Vec<_>>() }))
+    Ok(json!({ "status": "dry-run", "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "accuracy": r.accuracy.as_ref().map(|a| a.mean), "ece": r.ece, "runtime_gate": r.runtime_gate["result"], "decision_gate": r.decision_gate.as_ref().map(|g| if g["status"] == "evaluated" { g["result"].clone() } else { g.clone() })})).collect::<Vec<_>>() }))
 }
 
 fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool, no_runtime_gate: bool) -> Result<Value> {
@@ -652,7 +691,8 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
     Ok(json!({ "status": "sealed-evaluated", "merkle_root": root, "failures": failures,
         "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "coverage": r.coverage, "accuracy": r.accuracy.as_ref().map(|a| [a.lower, a.mean, a.upper]), "ece": r.ece,
             "certified_bits": r.sufficiency.as_ref().map(|s| s.certified_bits), "entropy": r.sufficiency.as_ref().map(|s| s.eval_entropy_bits),
-            "runtime_gate": if r.runtime_gate["status"] == "evaluated" { r.runtime_gate["result"].clone() } else { r.runtime_gate.clone() }})).collect::<Vec<_>>() }))
+            "runtime_gate": if r.runtime_gate["status"] == "evaluated" { r.runtime_gate["result"].clone() } else { r.runtime_gate.clone() },
+            "decision_gate": r.decision_gate.as_ref().map(|g| if g["status"] == "evaluated" { g["result"].clone() } else { g.clone() })})).collect::<Vec<_>>() }))
 }
 
 fn describe_inputs(common: &Common) -> Result<Value> {
