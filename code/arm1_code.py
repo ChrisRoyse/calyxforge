@@ -74,10 +74,16 @@ def main():
 
         def one(i):
             q = atoms[queries[i]]
-            try:
-                text = chat(args.port, [{"role": "system", "content": system}, {"role": "user", "content": f"Labelled examples:\n{examples}\n\nJudge this patch.\npatch:\n{diff(q, 900)}"}], args.seed + i)
-            except Exception as e:
-                text = f"request failed: {e}"
+            # A request that fails is not an answer: scoring it as "no label" would count the
+            # server's fault against Arm 1. It is retried with the same seed; if it still fails, the run stops.
+            for attempt in range(3):
+                try:
+                    text = chat(args.port, [{"role": "system", "content": system}, {"role": "user", "content": f"Labelled examples:\n{examples}\n\nJudge this patch.\npatch:\n{diff(q, 900)}"}], args.seed + i)
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        raise RuntimeError(f"Arm 1 request for {queries[i]} failed three times: {e}") from e
+                    time.sleep(10 * (attempt + 1))
             m = re.findall(r"label:\s*(unknown|\d+)(?:\s*confidence:\s*([01](?:\.\d+)?))?", text.lower())
             label = int(m[-1][0]) if m and m[-1][0] != "unknown" and int(m[-1][0]) < k else None
             return {"id": queries[i], "label": label, "confidence": float(m[-1][1]) if label is not None and m[-1][1] else None, "raw": text}

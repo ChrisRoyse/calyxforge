@@ -104,6 +104,8 @@ pub fn redundancy(cand: &Mat, seated: &Mat, against: &str, rows: &[usize], group
         _ if monotone_twin => "REDUNDANT",
         (Some((lo, _)), _) if lo > RHO_MAX => "REDUNDANT",
         (_, Some(v)) if v > RHO_MAX => "REDUNDANT",
+        // A statistic that could not be computed cannot clear the pair.
+        (None, _) | (_, None) => "UNRESOLVED",
         (Some((_, hi)), _) if hi > RHO_MAX => "UNRESOLVED",
         _ => "DISTINCT",
     };

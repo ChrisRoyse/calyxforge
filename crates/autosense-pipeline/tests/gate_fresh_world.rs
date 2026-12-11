@@ -145,6 +145,20 @@ fn redundancy_catches_a_monotone_twin_and_passes_independent_constants() {
     assert_eq!(c.verdict, "REDUNDANT");
 }
 
+/// A constant reading has no rank correlation with anything. A statistic that
+/// could not be computed must not clear the pair as DISTINCT.
+#[test]
+fn redundancy_that_cannot_be_measured_is_not_distinct() {
+    let w = world(104);
+    let rows = &w.rows[Split::DesignSelect.as_str()];
+    let flat = Mat::from_rows(&vec![vec![3.0]; w.y.len()]);
+    let scalar = Mat::from_rows(&(0..w.y.len()).map(|i| vec![((i * 31) % 97) as f64 + 1.0]).collect::<Vec<_>>());
+    let r = redundancy(&flat, &scalar, "scalar", rows, &w.group, 5);
+    println!("{}", serde_json::to_string(&r).unwrap());
+    assert!(r.spearman_abs.is_none() || r.centroid_nmi.is_none(), "the precondition: a statistic is missing");
+    assert_eq!(r.verdict, "UNRESOLVED");
+}
+
 /// 20 lineage groups of 100 identical rows each. Two thousand rows look like a
 /// lot of evidence; twenty groups are not. A row-level interval on rho calls
 /// a moderate correlation DISTINCT; a group-level one must leave it open.

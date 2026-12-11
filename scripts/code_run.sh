@@ -13,7 +13,7 @@ set -euo pipefail
 # Environment: DS (dataset name), RAWDIR (raw oracle record), PKG_ARGS (e.g. "--only a b" or "--exclude a b"),
 # IMAGE, MODEL, MODEL_SHA, LLM_MIB, LLM_CTX (proposer), PANEL and REPORT (sleep: where the panel and its report go).
 D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=${IMAGE:-autosense-code-oracle:v2}
-BIN=target/release; C=(--store "$STORE" --data "$DATA" --dataset "$D")
+BIN=${BIN:-target/release}; STORE=${STORE_DIR:-$STORE}; C=(--store "$STORE" --data "$DATA" --dataset "$D")
 MODEL=${MODEL:-var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf}; MODEL_SHA=${MODEL_SHA:-509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c}
 SERVER=/home/croyse/astrolabe-dlm/qwen4/build/bin/llama-server
 export HF_HOME=$PWD/var/hf HF_HUB_OFFLINE=1
@@ -62,6 +62,7 @@ sleep)
 trace)
   source .venv/bin/activate
   for st in trace replay entry; do python code/make_trace.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$DATA/trace" --stage $st --workers "${WORKERS:-14}"; done
+  python scripts/check_replay.py "$DATA/trace"
   python code/make_senses.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$RUN/senses_a" --family trace --trace "$DATA/trace" --workers "${WORKERS:-14}"
   # The no-replay candidate set: everything in senses_a except readings that run patched code.
   mkdir -p "$RUN/senses_n"; cp "$RUN/senses_a/ids.txt" "$RUN/senses_n/"

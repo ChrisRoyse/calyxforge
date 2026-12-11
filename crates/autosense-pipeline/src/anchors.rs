@@ -66,6 +66,17 @@ impl Outcome {
         Ok((interval(&g.gains, &self.g_eval)?, g.unconverged))
     }
 
+    /// The stage-two fit of one panel, to be reused across several gains.
+    pub fn fit(&self, panel: &[&[Reading]]) -> stack::PanelFit {
+        stack::panel_fit(&self.task(), panel, &self.opts)
+    }
+
+    /// `gain`, from panels already fitted: the same numbers, each fit done once.
+    pub fn gain_between(&self, base: &stack::PanelFit, joint: &stack::PanelFit) -> Result<(Interval, usize)> {
+        let g = stack::gain_between(base, joint);
+        Ok((interval(&g.gains, &self.g_eval)?, g.unconverged))
+    }
+
     /// Interval on the held-out log-loss in bits of the panel `joint`. Its
     /// upper bound is the certified deficit: sufficiency is stated as the
     /// evaluation entropy minus this, not as a gain over the training prior,

@@ -197,7 +197,11 @@ pub fn assay_outcome(
     let r_c = prob.read(cand);
     let mut with_c = base.clone();
     with_c.push(&r_c);
-    let (gain, mut unconverged) = prob.gain(&base, &with_c)?;
+    // The panel and the panel with the candidate are each fitted once and
+    // reused as the base of every gain below; a fit does not depend on what it
+    // is compared with, so the numbers are those of fitting each time.
+    let (base_fit, with_c_fit) = rayon::join(|| prob.fit(&base), || prob.fit(&with_c));
+    let (gain, mut unconverged) = prob.gain_between(&base_fit, &with_c_fit)?;
     let mut controls = Vec::new();
 
     // Every control is independent of the others, so they run side by side.
@@ -208,7 +212,7 @@ pub fn assay_outcome(
             let r = prob.read(block);
             let mut joint = with_c.clone();
             joint.push(&r);
-            let (iv, u) = prob.gain(&with_c, &joint)?;
+            let (iv, u) = prob.gain_between(&with_c_fit, &prob.fit(&joint))?;
             Ok((control(name, Expect::Zero, None, &iv), u))
         })
         .collect::<Result<_>>()?;
@@ -223,7 +227,7 @@ pub fn assay_outcome(
             let (alone, u1) = prob.gain(&[], &[&r])?;
             let mut joint = base.clone();
             joint.push(&r);
-            let (cond, u2) = prob.gain(&base, &joint)?;
+            let (cond, u2) = prob.gain_between(&base_fit, &prob.fit(&joint))?;
             Ok((
                 control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(*t), &alone),
                 control(&format!("planted:{label}:conditional"), Expect::Positive, None, &cond),

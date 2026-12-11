@@ -204,31 +204,46 @@ pub struct GainRows {
     pub unconverged: usize,
 }
 
-/// Per-row held-out gain of `joint` over `base`. Each element of either slice
-/// is one instrument's per-seed readings from [`stage_one`]; `joint` must
-/// contain every instrument of `base` for the inputs to be nested.
-pub fn gain_rows(task: &Task, base: &[&[Reading]], joint: &[&[Reading]], opts: &StackOpts) -> GainRows {
-    let n = task.y_eval.len();
-    let per_seed: Vec<(Vec<f64>, Vec<f64>, usize)> = (0..opts.seeds.len())
-        .into_par_iter()
-        .map(|s| {
-            let seed = opts.seeds[s];
-            let (b, ub) = held_out_log2(&base.iter().map(|r| &r[s]).collect::<Vec<_>>(), task, opts, seed);
-            let (j, uj) = held_out_log2(&joint.iter().map(|r| &r[s]).collect::<Vec<_>>(), task, opts, seed);
-            (b, j, ub + uj)
-        })
-        .collect();
-    let k = per_seed.len() as f64;
+/// One panel's stage-two fit: per seed, `log2 q(y_i | panel)` on evaluation
+/// rows and the fits behind it that did not converge. A panel's fit does not
+/// depend on what it is compared with, so one fit serves every gain it is the
+/// base (or the joint) of.
+#[derive(Debug, Clone)]
+pub struct PanelFit {
+    pub per_seed: Vec<(Vec<f64>, usize)>,
+}
+
+/// The stage-two fit of `panel`, one per seed in `opts.seeds`.
+pub fn panel_fit(task: &Task, panel: &[&[Reading]], opts: &StackOpts) -> PanelFit {
+    PanelFit {
+        per_seed: (0..opts.seeds.len()).into_par_iter().map(|s| held_out_log2(&panel.iter().map(|r| &r[s]).collect::<Vec<_>>(), task, opts, opts.seeds[s])).collect(),
+    }
+}
+
+/// Per-row held-out gain of the panel fitted as `joint` over the one fitted as
+/// `base`; `joint` must contain every instrument of `base`.
+pub fn gain_between(base: &PanelFit, joint: &PanelFit) -> GainRows {
+    assert_eq!(base.per_seed.len(), joint.per_seed.len(), "fits over different seeds");
+    let n = base.per_seed.first().map_or(0, |s| s.0.len());
+    let k = base.per_seed.len() as f64;
     let mut base_log2 = vec![0.0; n];
     let mut joint_log2 = vec![0.0; n];
     let mut unconverged = 0;
-    for (b, j, u) in &per_seed {
+    for ((b, ub), (j, uj)) in base.per_seed.iter().zip(&joint.per_seed) {
         for i in 0..n {
             base_log2[i] += b[i] / k;
             joint_log2[i] += j[i] / k;
         }
-        unconverged += u;
+        unconverged += ub + uj;
     }
     let gains = joint_log2.iter().zip(&base_log2).map(|(j, b)| j - b).collect();
     GainRows { gains, base_log2, joint_log2, unconverged }
+}
+
+/// Per-row held-out gain of `joint` over `base`. Each element of either slice
+/// is one instrument's per-seed readings from [`stage_one`]; `joint` must
+/// contain every instrument of `base` for the inputs to be nested.
+pub fn gain_rows(task: &Task, base: &[&[Reading]], joint: &[&[Reading]], opts: &StackOpts) -> GainRows {
+    let (b, j) = rayon::join(|| panel_fit(task, base, opts), || panel_fit(task, joint, opts));
+    gain_between(&b, &j)
 }

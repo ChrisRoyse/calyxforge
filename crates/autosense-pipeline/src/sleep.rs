@@ -1,7 +1,7 @@
 //! The sleep phase: Design-Select screen, then ledgered Eval-Certify
 //! certification of the survivors, in the order the screen chose.
 
-use crate::anchors::{IdentitySide, Outcome, identity_gain, interval};
+use crate::anchors::{IdentitySide, Outcome, interval};
 use crate::candidates::Source;
 use crate::cohort::Cohort;
 use crate::gate::{AnchorReport, PlantedTruth, Seated, Verdict, assay_identity, assay_outcome};
@@ -89,12 +89,18 @@ pub fn screen_ordered(c: &Cohort, seated: &[Cand], cands: &[Cand], order: Screen
         .map(|k| ScreenRow { name: k.source.name().into(), sha256: k.source.sha256(), status: "PRUNED_IN_DESIGN".into(), order: None, outcome_lower: None, identity_lower: None, redundant_with: None })
         .collect();
     let mut live: Vec<usize> = (seated.len()..all.len()).collect();
+    // How many of `selected` each candidate has already been checked against
+    // for redundancy, all found not REDUNDANT. A check is a fixed function of
+    // the two readings, so it is not repeated in later rounds.
+    let mut checked: Vec<usize> = vec![0; all.len()];
     loop {
         let base: Vec<&[Reading]> = selected.iter().map(|i| readings[*i].as_slice()).collect();
+        // The round's base panel, fitted once for every candidate (outcome and identity).
+        let (base_fit, base_id) = rayon::join(|| prob.fit(&base), || identity::panel_rows(&fit, &eval, &selected));
         let scored: Vec<(usize, Option<Redundancy>, f64, f64)> = live
             .par_iter()
             .map(|&i| -> Result<_> {
-                for &s in &selected {
+                for &s in &selected[checked[i]..] {
                     let r = redundancy(&all[i].reading, &all[s].reading, all[s].source.name(), &ds, &c.group, 17);
                     if r.verdict == "REDUNDANT" {
                         return Ok((i, Some(r), f64::NAN, f64::NAN));
@@ -102,13 +108,15 @@ pub fn screen_ordered(c: &Cohort, seated: &[Cand], cands: &[Cand], order: Screen
                 }
                 let mut joint = base.clone();
                 joint.push(&readings[i]);
-                let (out, _) = prob.gain(&base, &joint)?;
+                let (out, _) = prob.gain_between(&base_fit, &prob.fit(&joint))?;
                 let mut with: Vec<usize> = selected.clone();
                 with.push(i);
-                let id = identity_gain(&fit, &eval, &selected, &with)?;
+                let id_rows: Vec<f64> = identity::panel_rows(&fit, &eval, &with).iter().zip(&base_id).map(|(j, b)| j - b).collect();
+                let id = interval(&id_rows, &eval.query_cluster)?;
                 Ok((i, None, out.lower, id.lower))
             })
             .collect::<Result<Vec<_>>>()?;
+        live.iter().for_each(|&i| checked[i] = selected.len());
         let mut eligible: Vec<(usize, f64)> = Vec::new();
         for (i, red, out, id) in scored {
             let row = &mut rows[i - seated.len()];
@@ -187,7 +195,7 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
     let mut admitted = Vec::new();
     for &i in order {
         let k = &cands[i];
-        let shot = ledger.reserve_eval_shot(k.source.name())?.payload["shot"].as_u64().unwrap_or(0);
+        let shot = ledger.reserve_eval_shot(k.source.name())?.payload["shot"].as_u64().expect("a reserved shot carries its number");
         let reds: Vec<Redundancy> = panel.iter().map(|(p, _)| redundancy(&k.reading, &p.reading, p.source.name(), &ds, &c.group, 17)).collect();
         let seated_out: Vec<Seated> = panel.iter().map(|(p, r)| Seated { name: p.source.name(), raw: &p.reading, readings: r }).collect();
         let seated_id: Vec<(&str, &Mat)> = panel.iter().map(|(p, _)| (p.source.name(), &p.reading)).collect();
