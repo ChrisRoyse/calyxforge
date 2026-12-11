@@ -134,13 +134,33 @@ fn redundancy_catches_a_monotone_twin_and_passes_independent_constants() {
     let rows = &w.rows[Split::DesignSelect.as_str()];
     let scalar = Mat::from_rows(&(0..w.y.len()).map(|i| vec![((i * 31) % 97) as f64 + 1.0]).collect::<Vec<_>>());
     let twin = Mat { rows: scalar.rows, cols: 1, data: scalar.data.iter().map(|v| v.ln()).collect() };
-    let t = redundancy(&twin, &scalar, "scalar", rows, 5);
+    let t = redundancy(&twin, &scalar, "scalar", rows, &w.group, 5);
     println!("{}", serde_json::to_string(&t).unwrap());
     assert!(t.monotone_twin && t.verdict == "REDUNDANT");
-    let d = redundancy(&w.consts[4], &w.consts[1], "k2", rows, 5);
+    let d = redundancy(&w.consts[4], &w.consts[1], "k2", rows, &w.group, 5);
     println!("{}", serde_json::to_string(&d).unwrap());
     assert_eq!(d.verdict, "DISTINCT");
-    let c = redundancy(&w.consts[4], &w.consts[4], "k5", rows, 5);
+    let c = redundancy(&w.consts[4], &w.consts[4], "k5", rows, &w.group, 5);
     println!("{}", serde_json::to_string(&c).unwrap());
     assert_eq!(c.verdict, "REDUNDANT");
+}
+
+/// 20 lineage groups of 100 identical rows each. Two thousand rows look like a
+/// lot of evidence; twenty groups are not. A row-level interval on rho calls
+/// a moderate correlation DISTINCT; a group-level one must leave it open.
+#[test]
+fn redundancy_interval_counts_lineage_groups_not_rows() {
+    let (groups, per) = (20usize, 100usize);
+    let a_g: Vec<f64> = (0..groups).map(|g| ((g * 37 % 20) as f64) / 20.0).collect();
+    let b_g: Vec<f64> = (0..groups).map(|g| 0.4 * a_g[g] + 0.6 * (((g * 53 + 7) % 20) as f64) / 20.0).collect();
+    let n = groups * per;
+    let group: Vec<usize> = (0..n).map(|i| i / per).collect();
+    let a = Mat::from_rows(&(0..n).map(|i| vec![a_g[i / per]]).collect::<Vec<_>>());
+    let b = Mat::from_rows(&(0..n).map(|i| vec![b_g[i / per]]).collect::<Vec<_>>());
+    let rows: Vec<usize> = (0..n).collect();
+    let r = redundancy(&a, &b, "b", &rows, &group, 9);
+    println!("{}", serde_json::to_string(&r).unwrap());
+    assert_eq!(r.groups, groups);
+    assert!(r.spearman_abs.unwrap() < 0.6, "the point estimate is moderate");
+    assert_eq!(r.verdict, "UNRESOLVED", "twenty groups cannot rule out rho above 0.6");
 }

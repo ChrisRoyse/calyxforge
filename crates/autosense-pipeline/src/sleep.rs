@@ -95,7 +95,7 @@ pub fn screen_ordered(c: &Cohort, seated: &[Cand], cands: &[Cand], order: Screen
             .par_iter()
             .map(|&i| -> Result<_> {
                 for &s in &selected {
-                    let r = redundancy(&all[i].reading, &all[s].reading, all[s].source.name(), &ds, 17);
+                    let r = redundancy(&all[i].reading, &all[s].reading, all[s].source.name(), &ds, &c.group, 17);
                     if r.verdict == "REDUNDANT" {
                         return Ok((i, Some(r), f64::NAN, f64::NAN));
                     }
@@ -188,7 +188,7 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
     for &i in order {
         let k = &cands[i];
         let shot = ledger.reserve_eval_shot(k.source.name())?.payload["shot"].as_u64().unwrap_or(0);
-        let reds: Vec<Redundancy> = panel.iter().map(|(p, _)| redundancy(&k.reading, &p.reading, p.source.name(), &ds, 17)).collect();
+        let reds: Vec<Redundancy> = panel.iter().map(|(p, _)| redundancy(&k.reading, &p.reading, p.source.name(), &ds, &c.group, 17)).collect();
         let seated_out: Vec<Seated> = panel.iter().map(|(p, r)| Seated { name: p.source.name(), raw: &p.reading, readings: r }).collect();
         let seated_id: Vec<(&str, &Mat)> = panel.iter().map(|(p, _)| (p.source.name(), &p.reading)).collect();
         let out = assay_outcome(&prob, &c.y, &c.group, &seated_out, k.source.name(), &k.reading, truths.outcome, 1000 + shot)?;
