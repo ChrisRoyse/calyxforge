@@ -100,7 +100,8 @@ def stage_trace(args):
                 untraced = failing
                 continue
             # The traced suite must otherwise be the suite the oracle ran: same tests passing, none newly failing.
-            return pkg, f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs expected {want}; failures {r['failures'][:3]}"
+            return pkg, (f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs expected {want}; failures {r['failures'][:3]}; "
+                         f"failing tests {len(failing)} (allowed untraced {allowed}); collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced list {'given' if untraced is not None else 'none'}")
         json.dump(untraced or [], open(os.path.join(args.out, f"{pkg}.untraced.json"), "w"))
         r["untraced_tests"] = untraced or []
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
