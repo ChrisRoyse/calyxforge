@@ -53,3 +53,6 @@ run $I 's/        last = f64::INFINITY;/        last = 0.0;/' -p autosense-assay
 S=crates/autosense-pipeline/src/sleep.rs
 run $S 's/            ScreenOrder::WeakestFirst => score < b,/            ScreenOrder::WeakestFirst => score > b,/' -p autosense-pipeline --test phase3_units
 run $S 's/        if score >= DELTA_BITS \&\& best.is_none_or(|b| better(b.1)) {/        if best.is_none_or(|b| better(b.1)) {/' -p autosense-pipeline --test phase3_units
+# Redundancy interval over lineage groups (added 2026-12-11): treating each sampled row as its own group must be caught.
+R=crates/autosense-pipeline/src/redundancy.rs
+run $R 's/            pick.iter().map(|i| (group\[\*i\], None)).collect(),/            pick.iter().map(|i| (*i, None)).collect(),/' -p autosense-pipeline --test gate_fresh_world
