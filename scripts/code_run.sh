@@ -111,9 +111,13 @@ kernel|gate|dryrun|arm1try|sealed)
   kernel) $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --report "$RUN/kernel_baseline.json" | cut -c1-600; echo
     for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done
     # Module 5: the kernel after each admitted sense of Arm 3a, in admission order.
+    # The prefixes are not frozen panels, so they live outside panel*/ (verify-fsv treats every file there
+    # as one); the reading files are linked in, because a panel's readings resolve beside it.
     if [ -f "$RUN/panel/arm3a.json" ]; then
-      n=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["panel"]; [json.dump({"panel": p[:i]}, open(f"{sys.argv[2]}/after_{i:02d}.json", "w")) for i in range(1, len(p))]; print(len(p) - 1)' "$RUN/panel/arm3a.json" "$RUN/panel")
-      for i in $(seq 1 "$n"); do k=$(printf %02d "$i"); $KB measure-kernel "${C[@]}" --panel "$RUN/panel/after_$k.json" --report "$RUN/kernel_arm3a_after_$k.json" | cut -c1-300; echo; done
+      PX=$RUN/kernel_prefix; mkdir -p "$PX"
+      for f in "$RUN"/panel/*; do case "$f" in *.json) ;; *) ln -sfn "../panel/$(basename "$f")" "$PX/";; esac; done
+      n=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["panel"]; [json.dump({"panel": p[:i]}, open(f"{sys.argv[2]}/after_{i:02d}.json", "w")) for i in range(1, len(p))]; print(len(p) - 1)' "$RUN/panel/arm3a.json" "$PX")
+      for i in $(seq 1 "$n"); do k=$(printf %02d "$i"); $KB measure-kernel "${C[@]}" --panel "$PX/after_$k.json" --report "$RUN/kernel_arm3a_after_$k.json" | cut -c1-300; echo; done
     fi ;;
   gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
