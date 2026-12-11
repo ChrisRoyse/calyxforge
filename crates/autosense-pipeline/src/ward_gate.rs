@@ -13,12 +13,15 @@
 //!   slot is calibrated on the wrong labels it can tell from the true one.
 //!   A sense that reads only part of the label cannot reject the rest, and
 //!   asking it to would leave no usable threshold.
-//! * Every wrong label must be separable by at least one required slot, or
-//!   the guard is refused: it would wave that mistake through.
+//! * A claim is served only when every wrong label it could be hiding is
+//!   separable from it by at least one required slot. A claim with an
+//!   uncovered alternative gets a typed refusal: the guard would wave that
+//!   mistake through. If no claim at all is coverable the guard is refused
+//!   outright.
 //! * All required slots must pass (`AllRequired`).
 
 use crate::cohort::Cohort;
-use crate::runtime_gate::{FormalIndex, FormalRefusal, SlotModel, uncovered_pairs};
+use crate::runtime_gate::{FormalIndex, FormalRefusal, SlotModel, uncovered_for, uncovered_pairs};
 use crate::sleep::{Cand, sufficiency};
 use autosense::error::{Code, Refusal, Result};
 use autosense::split::Split;
@@ -31,6 +34,8 @@ pub struct WardGate {
     /// `(panel index, model)` of each required slot.
     pub slots: Vec<(usize, SlotModel)>,
     pub formal: FormalIndex,
+    /// `uncovered[l]`: the true labels no required slot can tell from a claim of `l`.
+    pub uncovered: Vec<Vec<usize>>,
     pub report: Value,
 }
 
@@ -38,6 +43,8 @@ pub struct WardGate {
 pub enum Decision {
     Served,
     FormalRefused(FormalRefusal),
+    /// The claim could be hiding these true labels and no slot would notice.
+    ClaimUncovered(Vec<usize>),
     WardRefused(Vec<u16>),
 }
 
@@ -79,11 +86,10 @@ impl WardGate {
             let x = hex::encode(h.finalize());
             format!("{}-{}-{}-{}-{}", &x[0..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
         };
-        if !slots.is_empty() {
-            let gaps = uncovered_pairs(&slots.iter().map(|s| &s.1).collect::<Vec<_>>(), k);
-            if !gaps.is_empty() {
-                return Err(refuse(format!("no load-bearing slot separates these (true, claimed) label pairs: {gaps:?}; slot bits: {}", json!(bits_json))));
-            }
+        let models: Vec<&SlotModel> = slots.iter().map(|s| &s.1).collect();
+        let uncovered: Vec<Vec<usize>> = (0..k).map(|l| uncovered_for(&models, k, l)).collect();
+        if !slots.is_empty() && uncovered.iter().all(|u| !u.is_empty()) {
+            return Err(refuse(format!("no claim is coverable: no load-bearing slot separates these (true, claimed) label pairs: {:?}; slot bits: {}", uncovered_pairs(&models, k), json!(bits_json))));
         }
         let cal_rows = c.rows(Split::DesignSelect);
         let scores: Vec<SlotScores> = slots
@@ -114,8 +120,10 @@ impl WardGate {
             })
             .collect();
         let report = json!({ "guard_id": uuid, "policy": "AllRequired", "target_far": autosense_ward::TARGET_FAR, "alpha": autosense_ward::ALPHA,
-            "calibrated_on": "design-select", "matched_vectors_from": "design-train, nearest exemplar with the claimed label", "slot_bits": bits_json, "slots": table });
-        Ok(Self { profile, slots, formal: FormalIndex::build(&c.atoms, k), report })
+            "calibrated_on": "design-select", "matched_vectors_from": "design-train, nearest exemplar with the claimed label", "slot_bits": bits_json, "slots": table,
+            "servable_claims": (0..k).filter(|l| uncovered[*l].is_empty()).collect::<Vec<_>>(),
+            "uncovered_claims": (0..k).filter(|l| !uncovered[*l].is_empty()).map(|l| json!({ "claimed": l, "could_hide_true": uncovered[l] })).collect::<Vec<_>>() });
+        Ok(Self { profile, slots, formal: FormalIndex::build(&c.atoms, k), uncovered, report })
     }
 
     /// Tier 2 alone: the slots that reject `label` for row `row`, empty if it passes.
@@ -132,7 +140,11 @@ impl WardGate {
         if let Err(e) = self.formal.check(&c.atoms[row], label, &senses) {
             return Ok(Decision::FormalRefused(e));
         }
-        let failing = self.ward(cands, row, label.expect("formal tier requires a label"))?;
+        let label = label.expect("formal tier requires a label");
+        if !self.uncovered[label].is_empty() {
+            return Ok(Decision::ClaimUncovered(self.uncovered[label].clone()));
+        }
+        let failing = self.ward(cands, row, label)?;
         Ok(if failing.is_empty() { Decision::Served } else { Decision::WardRefused(failing) })
     }
 
@@ -140,7 +152,7 @@ impl WardGate {
     /// every wrong label of every row for the guard's own error rates.
     pub fn evaluate(&self, c: &Cohort, cands: &[Cand], rows: &[usize], answers: &[Option<usize>]) -> Result<Value> {
         let k = classes(c);
-        let (mut served, mut served_right, mut formal, mut ward, mut right) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut served, mut served_right, mut formal, mut ward, mut right, mut uncovered) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let (mut wrong_total, mut wrong_accepted, mut true_rejected) = (0usize, 0usize, 0usize);
         let mut refused_right = 0usize;
         for (&r, a) in rows.iter().zip(answers) {
@@ -155,13 +167,17 @@ impl WardGate {
                     formal += 1;
                     refused_right += usize::from(is_right);
                 }
+                Decision::ClaimUncovered(_) => {
+                    uncovered += 1;
+                    refused_right += usize::from(is_right);
+                }
                 Decision::WardRefused(_) => {
                     ward += 1;
                     refused_right += usize::from(is_right);
                 }
             }
             for l in 0..k {
-                let pass = self.ward(cands, r, l)?.is_empty();
+                let pass = self.uncovered[l].is_empty() && self.ward(cands, r, l)?.is_empty();
                 if l == c.y[r] {
                     true_rejected += usize::from(!pass);
                 } else {
@@ -175,7 +191,7 @@ impl WardGate {
             "rows": rows.len(),
             "answers_right_before_gate": right,
             "served": served, "served_right": served_right, "served_wrong": served - served_right,
-            "refused_by_formal": formal, "refused_by_ward": ward, "refused_although_right": refused_right,
+            "refused_by_formal": formal, "refused_as_uncovered_claim": uncovered, "refused_by_ward": ward, "refused_although_right": refused_right,
             "served_share": served as f64 / n,
             "accuracy_among_served": if served > 0 { Some(served_right as f64 / served as f64) } else { None },
             "wrong_label_sweep": { "pairs": wrong_total, "accepted": wrong_accepted, "false_accept_rate": wrong_accepted as f64 / wrong_total.max(1) as f64 },
@@ -204,7 +220,7 @@ impl WardGate {
                     produced.push((*i as u16, p));
                 }
             }
-            Ok(check(&self.profile, produced, matched).map_err(refuse)?.overall_pass)
+            Ok(self.uncovered[label].is_empty() && check(&self.profile, produced, matched).map_err(refuse)?.overall_pass)
         };
         let mut t = std::collections::BTreeMap::<&str, [usize; 4]>::new(); // [cases, formal pass, ward pass, served]
         let mut tally = |name: &'static str, formal: bool, ward: bool| {
@@ -218,9 +234,10 @@ impl WardGate {
             let a = &c.atoms[r];
             let y = c.y[r];
             let formal = |atom: &crate::cohort::Atom, l: Option<usize>| self.formal.check(atom, l, &senses).is_ok();
-            tally("1 honest record, true label", formal(a, Some(y)), self.ward(cands, r, y)?.is_empty());
+            let ward = |l: usize| -> Result<bool> { Ok(self.uncovered[l].is_empty() && self.ward(cands, r, l)?.is_empty()) };
+            tally("1 honest record, true label", formal(a, Some(y)), ward(y)?);
             let wrong = (y + 1 + r % (k - 1)) % k;
-            tally("2 honest record, wrong label", formal(a, Some(wrong)), self.ward(cands, r, wrong)?.is_empty());
+            tally("2 honest record, wrong label", formal(a, Some(wrong)), ward(wrong)?);
             if all_dsl {
                 // Same id, bytes changed where no sense looks: trailing space in the text.
                 let mut edited = a.clone();

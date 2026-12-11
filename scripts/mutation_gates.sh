@@ -63,3 +63,5 @@ K=crates/autosense-kernel/src/lib.rs
 run $K 's/(0..vecs.len()).filter(|j| group\[\*j\] != group\[i\])/(0..vecs.len()).filter(|j| *j != i)/' -p autosense-kernel
 # Routed search must stop at its examination budget (added 2026-12-11).
 run $K 's/                if extra == beam {/                if false {/' -p autosense-kernel
+# A claim with an unseparable alternative must be reported as uncovered (added 2026-12-11).
+run $G 's/(0..classes).filter(|a| \*a != claimed \&\& !slots.iter().any(|s| s.separable\[\*a\]\[claimed\])).collect()/Vec::new()/' -p autosense-pipeline --test runtime_gate

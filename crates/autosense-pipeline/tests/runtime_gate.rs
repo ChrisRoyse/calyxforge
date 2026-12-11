@@ -4,7 +4,7 @@ use autosense_assay::mat::Mat;
 use autosense_pipeline::candidates::Source;
 use autosense_pipeline::cohort::Atom;
 use autosense_pipeline::dsl::{Expr, Spec};
-use autosense_pipeline::runtime_gate::{FormalIndex, FormalRefusal, SlotModel, content_address, uncovered_pairs};
+use autosense_pipeline::runtime_gate::{FormalIndex, FormalRefusal, SlotModel, content_address, uncovered_for, uncovered_pairs};
 
 fn atom(id: &str, text: &str) -> Atom {
     Atom { id: id.into(), table: [0.0, 1.1, 2.0, 3.0, 4.0, 5.0, 0.2, 1.0], text: text.into(), graph: [0, 1, 2, 5] }
@@ -98,6 +98,10 @@ fn a_slot_that_reads_part_of_the_label_separates_exactly_the_pairs_it_can() {
     assert_eq!(gaps, vec![(0, 3), (1, 4), (2, 5), (3, 0), (4, 1), (5, 2)]);
     let parity = SlotModel::fit("parity", &Mat::one_hot(&y.iter().map(|l| l / 3).collect::<Vec<_>>(), 2), &rows, &y, 6);
     assert!(uncovered_pairs(&[&m, &parity], 6).is_empty());
+    // Per claim: a claim of label 3 could be hiding a true label 0, and nothing else.
+    assert_eq!(uncovered_for(&[&m], 6, 3), vec![0]);
+    assert_eq!(uncovered_for(&[&parity], 6, 3), vec![4, 5]);
+    assert!(uncovered_for(&[&m, &parity], 6, 3).is_empty());
 }
 
 #[test]

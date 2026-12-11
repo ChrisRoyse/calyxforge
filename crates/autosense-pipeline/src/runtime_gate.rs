@@ -180,6 +180,12 @@ impl SlotModel {
     }
 }
 
+/// The true labels a claim of `claimed` could be hiding: those no slot can
+/// tell from it. A guard may serve the claim only when this is empty.
+pub fn uncovered_for(slots: &[&SlotModel], classes: usize, claimed: usize) -> Vec<usize> {
+    (0..classes).filter(|a| *a != claimed && !slots.iter().any(|s| s.separable[*a][claimed])).collect()
+}
+
 /// Label pairs `(true, claimed)` that no slot can tell apart. A guard over
 /// these slots would accept such a wrong claim every time.
 pub fn uncovered_pairs(slots: &[&SlotModel], classes: usize) -> Vec<(usize, usize)> {
