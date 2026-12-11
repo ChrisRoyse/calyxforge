@@ -108,8 +108,8 @@ kernel|gate|dryrun|arm1try|sealed)
   # The PRD's test is "kernel fraction strictly decreases after admitting invented senses": the 9 form-only
   # baseline sensors (Arm 2's frozen panel, unadmitted) are the before; every admitted panel is an after.
   kernel) $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --report "$RUN/kernel_baseline.json" | cut -c1-600; echo
-    for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
-  gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ -f "$RUN/$p.json" ] && { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
+    for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done ;;
+  gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
   arm1try)
     $BIN/autosense read-split --store "$STORE" --dataset "$D" --role proposer --split design-train | python3 -c 'import json,sys; [print(json.dumps({"id": i})) for i in json.load(sys.stdin)["ids"][:int(sys.argv[1])]]' "${2:-12}" > "$RUN/arm1_try_queries.jsonl"
