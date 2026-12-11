@@ -79,11 +79,14 @@ def stage_trace(args):
             return pkg, "kept"
         # Tests that pass untraced but fail under the tracer (too slow, or they watch reference counts) are left
         # untraced: at most UNTRACED_MAX of the suite, decided from the unpatched suite alone. The list is written
-        # once and reused, so a second run of this stage traces exactly the same tests. A slow test can pass once and
-        # time out the next time under the tracer, so the list may grow over up to three runs, never past the cap.
+        # once and reused, so a second run of this stage traces exactly the same tests. A test that times out under the
+        # tracer leaves with its whole parametrized family (the node id up to "[", which pytest's --deselect matches as a
+        # prefix): its siblings are the same code on other parameters and as slow. The list may grow over up to three
+        # runs. A run is accepted only if every test it selected passed and the tests it left out number at most the cap.
         known = os.path.join(args.untraced_from or args.out, f"{pkg}.untraced.json")
         untraced = json.load(open(known)) if os.path.exists(known) else None
         given = untraced is not None
+        allowed = max(1, int(UNTRACED_MAX * base[pkg]["passed"]))
         for attempt in (0, 1, 2):
             req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
             try:
@@ -93,26 +96,27 @@ def stage_trace(args):
             r = last_json(p.stdout)
             if r is None or "functions" not in r:
                 return pkg, "no record: " + ((r or {}).get("error", "") + " " + (r or {}).get("tail", "") + p.stderr[-300:])[:600]
-            want = base[pkg]["passed"] - len(untraced or [])
-            if r["exit"] == 0 and r["counts"]["passed"] == want:
+            left_out = base[pkg]["passed"] - r["counts"]["passed"]
+            clean = r["exit"] == 0 and not r["failures"] and not r["collect_errors"]
+            if clean and 0 <= left_out <= allowed and (untraced or left_out == 0):
                 break
-            failing = sorted(f[0] for f in r["failures"])
-            allowed = max(1, int(UNTRACED_MAX * base[pkg]["passed"]))
+            failing = sorted(f[0].split("[")[0] + "[" if f[1] == "Timeout" and "[" in f[0] else f[0] for f in r["failures"])
             grown = sorted(set(untraced or []) | set(failing))
-            if attempt < 2 and not given and not r["collect_errors"] and failing and len(grown) <= allowed and r["counts"]["passed"] + len(failing) == want:
+            if attempt < 2 and not given and not r["collect_errors"] and failing and left_out - len(r["failures"]) <= allowed:
                 untraced = grown
                 continue
             # The traced suite must otherwise be the suite the oracle ran: same tests passing, none newly failing.
-            return pkg, (f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs expected {want}; failures {r['failures'][:3]}; "
-                         f"failing tests {len(failing)} (allowed untraced {allowed}); collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced so far {len(untraced or [])}; list {'given' if given else 'built here'}")
+            return pkg, (f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} of {base[pkg]['passed']}; left out {left_out} (cap {allowed}); failures {r['failures'][:3]}; "
+                         f"collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced entries so far {len(untraced or [])}; list {'given' if given else 'built here'}")
         json.dump(untraced or [], open(os.path.join(args.out, f"{pkg}.untraced.json"), "w"))
         r["untraced_tests"] = untraced or []
+        r["untraced_test_count"] = left_out
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
         json.dump(r.pop("entries"), open(os.path.join(args.out, f"{pkg}.entries.json"), "w"))
         json.dump(r, open(dest + ".tmp", "w"))
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
-                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": len(r["untraced_tests"])}
+                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": r["untraced_test_count"]}
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for pkg, status in pool.map(one, sorted(per_pkg)):
             print(json.dumps({"package": pkg, "trace": status}), flush=True)
