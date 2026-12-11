@@ -77,7 +77,8 @@ tracka)
   # For the no-replay panel: the encoders none of whose inputs ran patched code.
   if [ -d "$RUN/senses_n" ]; then
     mkdir -p "$RUN/senses_tn"; cp "$RUN/senses_t/ids.txt" "$RUN/senses_tn/"
-    for j in "$RUN"/senses_t/learned_*.json; do
+    for j in "$RUN"/senses_t/learned_*.json "$RUN"/senses_t/contrastive_*.json; do
+      [ -f "$j" ] || continue
       python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); bad={"replay_kind","replay_breadth","entry_kind","entry_breadth","exec_diff","doctest"}; sys.exit(0 if bad & set(b["inputs"]) else 1)' "$j" && continue
       n=$(basename "$j" .json); cp "$j" "$RUN/senses_t/$n.f32" "$RUN/senses_tn/"
     done

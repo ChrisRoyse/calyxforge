@@ -54,6 +54,11 @@ TRACE_VIEWS = {
 TRACE_VIEWS["noreplay"] = TRACE_VIEWS["trace"] + VIEWS["static"]
 TRACE_VIEWS["behaviour"] = TRACE_VIEWS["trace"] + TRACE_VIEWS["replay"] + VIEWS["static"]
 HIDDEN, DIM, EPOCHS, PATIENCE, BATCH, LR, DECAY, DROPOUT, SEED = 64, 8, 300, 20, 256, 1e-3, 1e-2, 0.2, 20261210
+# Collision-contrastive encoders: temperature, anchors per batch, frozen-panel
+# neighbours per anchor. Fixed before any run; trained on the trace views only.
+TAU, ANCHORS, NEIGHBOURS = 0.1, 64, 3
+PHI = VIEWS["syntax"] + VIEWS["text"]          # the frozen Arm 2 panel
+CONTRASTIVE_VIEWS = ("behaviour", "noreplay")
 
 
 def load(run, ids, where, name):
@@ -109,6 +114,69 @@ def train(x, y, fit, held, classes):
     return model, best, epoch + 1
 
 
+def phi_neighbours(phi, rows, groups, k):
+    """For each row in `rows`, its k nearest rows in frozen-panel space (cosine on
+    standardised readings), never from its own function group."""
+    p = phi[rows] / np.maximum(np.linalg.norm(phi[rows], axis=1, keepdims=True), 1e-9)
+    g = np.array([groups[i] for i in rows])
+    out = np.zeros((len(rows), k), dtype=np.int64)
+    for s in range(0, len(rows), 1024):
+        sim = p[s:s + 1024] @ p.T
+        sim[g[s:s + 1024, None] == g[None, :]] = -np.inf
+        out[s:s + 1024] = np.argsort(-sim, axis=1, kind="stable")[:, :k]
+    return rows[out]
+
+
+def supcon(z, y, g):
+    """Supervised InfoNCE: same label, other function group = positive; every other row = negative."""
+    z = nn.functional.normalize(z, dim=1)
+    logits = z @ z.T / TAU
+    eye = torch.eye(len(z), dtype=torch.bool)
+    logits = logits.masked_fill(eye, float("-inf"))
+    pos = (y[:, None] == y[None, :]) & (g[:, None] != g[None, :])
+    logp = logits - torch.logsumexp(logits, dim=1, keepdim=True)
+    has = pos.any(dim=1)
+    return -(logp.masked_fill(~pos, 0).sum(1)[has] / pos.sum(1)[has]).mean()
+
+
+def train_contrastive(x, y, g, fit, held, nbr_fit, nbr_held, classes):
+    """Collision-contrastive encoder (PRD Module 2, Track A). Each batch is anchors
+    plus their nearest frozen-panel neighbours, so rows the panel cannot tell
+    apart but whose labels differ are pushed apart, and same-label neighbours
+    pulled together. Inputs are raw readings only."""
+    torch.manual_seed(SEED)
+    model = Encoder(x.shape[1], classes)
+    opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=DECAY)
+    X, Y, G = torch.tensor(x), torch.tensor(y), torch.tensor(g)
+    gen = torch.Generator().manual_seed(SEED)
+
+    def batches(rows, nbr, shuffle):
+        order = torch.randperm(len(rows), generator=gen) if shuffle else torch.arange(len(rows))
+        for i in range(0, len(order), ANCHORS):
+            b = order[i:i + ANCHORS].numpy()
+            yield torch.tensor(np.unique(np.concatenate([rows[b], nbr[b].ravel()])))
+
+    best, best_state, since = float("inf"), None, 0
+    for epoch in range(EPOCHS):
+        model.train()
+        for b in batches(fit, nbr_fit, True):
+            opt.zero_grad()
+            supcon(model(X[b])[0], Y[b], G[b]).backward()
+            opt.step()
+        model.eval()
+        with torch.no_grad():
+            h = float(np.mean([float(supcon(model(X[b])[0], Y[b], G[b])) for b in batches(held, nbr_held, False)]))
+        if h < best - 1e-4:
+            best, best_state, since = h, {k: v.clone() for k, v in model.state_dict().items()}, 0
+        else:
+            since += 1
+            if since >= PATIENCE:
+                break
+    model.load_state_dict(best_state)
+    model.eval()
+    return model, best, epoch + 1
+
+
 def encode(model, x):
     with torch.no_grad():
         return model(torch.tensor(x))[0].numpy().astype(np.float32)
@@ -147,6 +215,8 @@ def main():
     with open(os.path.join(args.out, "ids.txt"), "w") as f:
         f.write("\n".join(ids) + "\n")
     report = []
+    gid = np.array([int(hashlib.sha256(str(group[i]).encode()).hexdigest()[:12], 16) for i in ids], dtype=np.int64)
+    nbr = None
     views = dict(VIEWS)
     if os.path.exists(os.path.join(args.run, "senses_a", "site_reach.json")):
         views.update(TRACE_VIEWS)
@@ -163,6 +233,22 @@ def main():
         write_reading(args.out, name, z, arm="arm3a", track="track-a", signal_kind="learned_encoder", model_sha256=sha256_file(weights), determinism=(digest(z), digest(again)),
                       extra={"view": view, "inputs": [n for _, n in parts], "held_out_loss_nats": held_loss, "label_prior_loss_nats": prior_loss, "epochs": epochs})
         report.append({"name": name, "inputs": raw.shape[1], "epochs": epochs, "held_out_loss_nats": round(held_loss, 4), "label_prior_loss_nats": round(prior_loss, 4)})
+        if view in CONTRASTIVE_VIEWS:
+            if nbr is None:
+                phi = np.concatenate([load(args.run, ids, w, n) for w, n in PHI], axis=1)
+                phi = (phi - phi[fit].mean(axis=0)) / np.where(phi[fit].std(axis=0) > 1e-9, phi[fit].std(axis=0), 1.0)
+                nbr = (phi_neighbours(phi, fit, gid, NEIGHBOURS), phi_neighbours(phi, held, gid, NEIGHBOURS))
+                collide = float(np.mean(y[nbr[0]] != y[fit, None]))
+            model, held_loss, epochs = train_contrastive(x, y, gid, fit, held, nbr[0], nbr[1], classes)
+            name = f"contrastive_{view}"
+            weights = os.path.join(args.out, name + ".pt")
+            torch.save({"state": model.state_dict(), "mean": mean, "std": std, "inputs": parts}, weights)
+            z = encode(model, x)
+            again = encode(model, x[:PROBE_ROWS])
+            write_reading(args.out, name, z, arm="arm3a", track="track-a", signal_kind="learned_encoder", model_sha256=sha256_file(weights), determinism=(digest(z), digest(again)),
+                          extra={"view": view, "inputs": [n for _, n in parts], "objective": "collision-contrastive InfoNCE", "phi": [n for _, n in PHI],
+                                 "neighbours": NEIGHBOURS, "neighbour_label_differs": collide, "held_out_supcon_nats": held_loss, "epochs": epochs})
+            report.append({"name": name, "inputs": raw.shape[1], "epochs": epochs, "held_out_supcon_nats": round(held_loss, 4), "phi_neighbour_label_differs": round(collide, 4)})
     print(json.dumps({"status": "track-a-code", "design_train_rows": len(rows), "fit_rows": len(fit), "held_out_rows": len(held), "encoders": report}))
 
 
