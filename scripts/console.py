@@ -41,7 +41,8 @@ def gather(name, store, data, run, bin_dir):
         elif e["subject"] == "sealed-verdict":
             ev.update(root=p["merkle_root"])
         events.append(ev)
-    kernels = {os.path.basename(f)[7:-5]: j(f)["kernel"]["kernel_fraction_at_gate"] for f in sorted(glob.glob(os.path.join(run, "kernel_*.json")))}
+    # Per panel: [kernel-only fraction at the gate, kernel-first routed fraction at the gate or None, share examined there or None].
+    kernels = {os.path.basename(f)[7:-5]: [k["kernel_fraction_at_gate"], k.get("routed_fraction_at_gate"), k.get("routed_scanned_at_gate")] for f in sorted(glob.glob(os.path.join(run, "kernel_*.json"))) for k in [j(f)["kernel"]]}
     sleeps = {}
     for f in sorted(glob.glob(os.path.join(run, "sleep_*.json"))):
         r = j(f)
@@ -120,7 +121,8 @@ function render(){const D=DATA[$("#ds").value];const ev=D.events.slice(0,cur+1);
   adm.forEach((x,i)=>{c+=Math.max(0,x.outcome_lower);pts.push({x:"sense "+(i+1),y:Math.min(c,s.entropy),t:esc(x.name)+"<br>outcome lower bound +"+f(x.outcome_lower)+" bits<br>identity lower bound +"+f(x.identity_lower)+" bits<br>admitted on "+esc(x.on.join(", "))})});
   mid+=`<div class="card"><h3>Panel "${esc(name)}": certified outcome bits as senses are admitted</h3>${chart(pts,Math.ceil(s.entropy*4)/4+0.25,s.entropy,"H(Y) = "+f(s.entropy),"bits")}
   <div class="note">Points are running sums of each admitted sense's lower bound on its conditional gain. The panel's certified total after this run (entropy minus the upper bound of held-out log-loss): <b>${f(s.after,4)}</b> of ${f(s.entropy,4)} bits. ${s.steps.length-adm.length} tested candidates were not admitted.</div></div>`}
- const ks=Object.entries(D.kernels);if(ks.length){mid+=`<div class="card"><h3>Lodestar kernel size at recall ≥ 0.95</h3>${bars(ks.map(([k,v])=>({x:k,y:v*100})))}<div class="note">Share of the design corpus the kernel must keep to reach the recall gate. One measurement per panel; smaller is better.</div></div>`}
+ const ks=Object.entries(D.kernels);if(ks.length){mid+=`<div class="card"><h3>Lodestar kernel size at recall ≥ 0.95</h3>${bars(ks.map(([k,v])=>({x:k,y:(v[1]==null?v[0]:v[1])*100})))}<div class="note">Share of the design corpus the kernel must keep for kernel-first search (kernel, then graph edges outward) to reach the recall gate on unseen queries; smaller is better. Where a panel has no routed figure, the kernel-only figure is drawn.</div>
+  <table><tr><th>panel</th><th>kernel-first</th><th>examined</th><th>kernel only</th></tr>${ks.map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v[1]==null?"not reached":f(v[1]*100,1)+"%"}</td><td>${v[2]==null?"":f(v[2]*100,1)+"%"}</td><td>${f(v[0]*100,1)}%</td></tr>`).join("")}</table></div>`}
  $("#mid").innerHTML=mid;
  let right=`<h2>Two-tier gate output</h2>`;
  if(D.baseline){const b=D.baseline;right+=`<div class="card"><h3>Frozen baseline panel</h3>${tag("REFUSED · "+(b.verdict||b.status||"INSUFFICIENT"),"no")}<div class="note">${b.joint?`certified ${f(b.joint.certified_bits)} of ${f(b.joint.eval_entropy_bits)} bits on Design-Select`:""}</div></div>`}
