@@ -61,3 +61,5 @@ run $R 's/            pick.iter().map(|i| (group\[\*i\], None)).collect(),/     
 # Kernel refinement queries must exclude their own lineage group (added 2026-12-11).
 K=crates/autosense-kernel/src/lib.rs
 run $K 's/(0..vecs.len()).filter(|j| group\[\*j\] != group\[i\])/(0..vecs.len()).filter(|j| *j != i)/' -p autosense-kernel
+# Routed search must stop at its examination budget (added 2026-12-11).
+run $K 's/                if extra == beam {/                if false {/' -p autosense-kernel

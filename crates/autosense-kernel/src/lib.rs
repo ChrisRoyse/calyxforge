@@ -27,6 +27,17 @@
 //! the gate. The queries that grow the kernel are never the queries that
 //! score it.
 //!
+//! A third figure follows the kernel's use as an index (Calculus of
+//! Association 3.5: "route queries kernel-first, then walk edges outward";
+//! its measured kernels are reported with the share of the store examined):
+//!
+//! * `routed`: every kernel member is scored against the query, the best
+//!   `KERNEL_PROBE` of them are entry points, and association-graph edges are
+//!   walked outward best-first until `CX_BEAM` rows outside the kernel have
+//!   been examined. Recall is tie-aware over everything examined. The two
+//!   budgets are Calyx's kernel-first funnel defaults (`n_kernel_probe`,
+//!   `n_cx_beam`) and are not tuned here.
+//!
 //! The association graph links each design row to its `knn` nearest design
 //! rows by cosine of the concatenated panel reading. That is a stand-in for
 //! the Loom graph, which needs Loom slot structures this project does not
@@ -48,6 +59,11 @@ pub struct KernelPoint {
     pub fraction: f64,
     pub tie_aware_recall: f64,
     pub calyx_id_overlap_recall: f64,
+    /// Tie-aware recall of kernel-first routed search, and the mean share of the corpus it examined.
+    #[serde(default)]
+    pub routed_recall: f64,
+    #[serde(default)]
+    pub routed_scanned_fraction: f64,
     pub warnings: Vec<String>,
 }
 
@@ -65,6 +81,69 @@ pub struct KernelReport {
     /// Smallest measured kernel fraction whose tie-aware recall meets the
     /// gate; 1.0 (the whole corpus) if no measured kernel does.
     pub kernel_fraction_at_gate: f64,
+    /// Smallest measured kernel fraction whose kernel-first routed recall
+    /// meets the gate, and the share of the corpus that search examined there.
+    #[serde(default)]
+    pub routed_fraction_at_gate: Option<f64>,
+    #[serde(default)]
+    pub routed_scanned_at_gate: Option<f64>,
+    #[serde(default)]
+    pub kernel_probe: usize,
+    #[serde(default)]
+    pub cx_beam: usize,
+}
+
+/// Calyx's kernel-first funnel defaults (`calyx_sextant::index::funnel::FunnelParams`).
+pub const KERNEL_PROBE: usize = 8;
+pub const CX_BEAM: usize = 64;
+
+#[derive(PartialEq)]
+struct Scored(f32, usize);
+impl Eq for Scored {}
+impl PartialOrd for Scored {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Scored {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0).then(o.1.cmp(&self.1))
+    }
+}
+
+/// Kernel-first routed search for one query: `(rows examined that are at least
+/// as similar as `kth`, rows examined outside the kernel)`.
+pub fn routed(q: &[f32], vecs: &[Vec<f32>], members: &BTreeSet<usize>, adj: &[Vec<usize>], kth: f32, probe: usize, beam: usize) -> (usize, usize) {
+    let mut seen = vec![false; vecs.len()];
+    let mut good = 0usize;
+    let mut entry: Vec<Scored> = members
+        .iter()
+        .map(|&m| {
+            seen[m] = true;
+            let s = dot(q, &vecs[m]);
+            good += usize::from(s >= kth - 1e-6);
+            Scored(s, m)
+        })
+        .collect();
+    entry.sort_by(|a, b| b.cmp(a));
+    entry.truncate(probe);
+    let mut heap: std::collections::BinaryHeap<Scored> = entry.into_iter().collect();
+    let mut extra = 0usize;
+    'walk: while let Some(Scored(_, i)) = heap.pop() {
+        for &j in &adj[i] {
+            if !seen[j] {
+                if extra == beam {
+                    break 'walk;
+                }
+                seen[j] = true;
+                extra += 1;
+                let s = dot(q, &vecs[j]);
+                good += usize::from(s >= kth - 1e-6);
+                heap.push(Scored(s, j));
+            }
+        }
+    }
+    (good, extra)
 }
 
 pub const SUPPORT_STEPS: [usize; 12] = [0, 25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, usize::MAX];
@@ -122,6 +201,18 @@ pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &
         }
     }
     let graph = b.build();
+    // The same edges, walkable in both directions, for routed search.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); vecs.len()];
+    for (i, ns) in neighbours.iter().enumerate() {
+        for (j, _) in ns {
+            adj[i].push(*j);
+            adj[*j].push(i);
+        }
+    }
+    adj.iter_mut().for_each(|a| {
+        a.sort_unstable();
+        a.dedup();
+    });
 
     // The corpus's k-th best similarity for every query, once.
     let kth: Vec<f32> = qvecs
@@ -171,6 +262,15 @@ pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &
             let p = RecallTestParams { held_out_fraction: 1.0, top_k, rng_seed: 1, min_recall_ratio: recall_gate as f32 };
             f64::from(kernel_recall_test(&index, &full, &query_corpus, &p).map_err(err)?.ratio)
         };
+        let (routed_hits, routed_extra) = qvecs
+            .par_iter()
+            .zip(&kth)
+            .map(|(q, kth)| {
+                let (good, extra) = routed(q, &vecs, &members, &adj, *kth, KERNEL_PROBE, CX_BEAM);
+                (good.min(top_k) as f64 / top_k as f64, extra as f64)
+            })
+            .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let nq = qvecs.len().max(1) as f64;
         let done = tie_aware >= recall_gate;
         points.push(KernelPoint {
             support_queries: n,
@@ -178,6 +278,8 @@ pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &
             fraction: members.len() as f64 / vecs.len().max(1) as f64,
             tie_aware_recall: tie_aware,
             calyx_id_overlap_recall: calyx,
+            routed_recall: routed_hits / nq,
+            routed_scanned_fraction: (members.len() as f64 + routed_extra / nq) / vecs.len().max(1) as f64,
             warnings: base.warnings.clone(),
         });
         if done {
@@ -194,6 +296,10 @@ pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &
         recall_gate,
         graph_edges: graph.edge_count(),
         graph: "k-nearest-neighbour graph of concatenated panel readings (stand-in for the Loom association graph)".into(),
+        routed_fraction_at_gate: points.iter().filter(|p| p.routed_recall >= recall_gate).map(|p| p.fraction).min_by(f64::total_cmp),
+        routed_scanned_at_gate: points.iter().filter(|p| p.routed_recall >= recall_gate).min_by(|a, b| a.fraction.total_cmp(&b.fraction)).map(|p| p.routed_scanned_fraction),
+        kernel_probe: KERNEL_PROBE,
+        cx_beam: CX_BEAM,
         points,
         kernel_fraction_at_gate: at_gate,
     })

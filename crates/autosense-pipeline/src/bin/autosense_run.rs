@@ -830,7 +830,8 @@ fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, t
     std::fs::write(report_path, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
     Ledger::new(&store).append(EntryKind::Note, "measure-kernel", body.clone())?;
     Ok(json!({ "status": "kernel", "instruments": sources.len(), "corpus_rows": report.corpus_rows, "queries": report.queries, "kernel_fraction_at_gate": report.kernel_fraction_at_gate,
-        "points": report.points.iter().map(|p| json!([p.support_queries, p.fraction, p.tie_aware_recall, p.calyx_id_overlap_recall])).collect::<Vec<_>>() }))
+        "routed_fraction_at_gate": report.routed_fraction_at_gate, "routed_scanned_at_gate": report.routed_scanned_at_gate,
+        "points": report.points.iter().map(|p| json!([p.support_queries, p.fraction, p.tie_aware_recall, p.calyx_id_overlap_recall, p.routed_recall, p.routed_scanned_fraction])).collect::<Vec<_>>() }))
 }
 
 fn main() -> ExitCode {
