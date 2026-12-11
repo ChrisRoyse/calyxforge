@@ -64,6 +64,9 @@ Write {n} DIFFERENT feature functions that help tell the outcomes apart. The bes
 how the suite uses the code (from trace). For example: an estimate of how many tests will fail; whether a changed value can reach a caller;
 which exception type the edit makes likely given what replay saw. ast, re, math, difflib, collections, itertools, tokenize and io are already imported.
 No files, no network, no randomness, no clock.
+Any count in `trace` can be 0 and a source string may not parse: never divide without max(1, x), never index a list that may be empty, wrap ast.parse in
+try/except. A function that raises on even one record is thrown away.
+Return numbers on a small scale: flags as 0/1, shares in [0, 1], counts as math.log1p(count). Raw counts in the thousands are measured badly.
 {helpers}
 Format, exactly, for each function:
 ### FEATURE

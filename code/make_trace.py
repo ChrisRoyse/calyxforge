@@ -29,6 +29,7 @@ import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOCK = threading.Lock()
+UNTRACED_MAX = 0.01
 
 
 def sandbox(image, argv, stdin, timeout):
@@ -76,23 +77,38 @@ def stage_trace(args):
         dest = os.path.join(args.out, f"{pkg}.summary.json")
         if os.path.exists(dest):
             return pkg, "kept"
-        req = {"package": pkg, "deselect": base[pkg]["deselect"], "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
-        try:
-            p = sandbox(args.image, ["python", "/tools/trace_runner.py"], json.dumps(req), timeout=3600)
-        except subprocess.TimeoutExpired:
-            return pkg, "container timeout"
-        r = last_json(p.stdout)
-        if r is None or "functions" not in r:
-            return pkg, "no record: " + ((r or {}).get("error", "") + " " + (r or {}).get("tail", "") + p.stderr[-300:])[:600]
-        # The traced suite must be the suite the oracle ran: same tests passing, none newly failing.
-        if r["exit"] != 0 or r["counts"]["passed"] != base[pkg]["passed"]:
-            return pkg, f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs base {base[pkg]['passed']}; failures {r['failures'][:3]}"
+        # Tests that pass untraced but fail under the tracer (too slow, or they watch reference counts) are left
+        # untraced: at most UNTRACED_MAX of the suite, decided from the unpatched suite alone. The list is written
+        # once and reused, so a second run of this stage traces exactly the same tests.
+        known = os.path.join(args.untraced_from or args.out, f"{pkg}.untraced.json")
+        untraced = json.load(open(known)) if os.path.exists(known) else None
+        for attempt in (0, 1):
+            req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
+            try:
+                p = sandbox(args.image, ["python", "/tools/trace_runner.py"], json.dumps(req), timeout=7200)
+            except subprocess.TimeoutExpired:
+                return pkg, "container timeout"
+            r = last_json(p.stdout)
+            if r is None or "functions" not in r:
+                return pkg, "no record: " + ((r or {}).get("error", "") + " " + (r or {}).get("tail", "") + p.stderr[-300:])[:600]
+            want = base[pkg]["passed"] - len(untraced or [])
+            if r["exit"] == 0 and r["counts"]["passed"] == want:
+                break
+            failing = sorted(f[0] for f in r["failures"])
+            allowed = max(1, int(UNTRACED_MAX * base[pkg]["passed"]))
+            if attempt == 0 and untraced is None and not r["collect_errors"] and 0 < len(failing) <= allowed and r["counts"]["passed"] + len(failing) == base[pkg]["passed"]:
+                untraced = failing
+                continue
+            # The traced suite must otherwise be the suite the oracle ran: same tests passing, none newly failing.
+            return pkg, f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} vs expected {want}; failures {r['failures'][:3]}"
+        json.dump(untraced or [], open(os.path.join(args.out, f"{pkg}.untraced.json"), "w"))
+        r["untraced_tests"] = untraced or []
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
         json.dump(r.pop("entries"), open(os.path.join(args.out, f"{pkg}.entries.json"), "w"))
         json.dump(r, open(dest + ".tmp", "w"))
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
-                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"]}
+                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": len(r["untraced_tests"])}
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for pkg, status in pool.map(one, sorted(per_pkg)):
             print(json.dumps({"package": pkg, "trace": status}), flush=True)
@@ -220,6 +236,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--stage", required=True, choices=["trace", "replay", "entry"])
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--untraced-from", help="a trace directory whose lists of untraced tests are to be reused (the determinism probe)")
     args = ap.parse_args()
     {"trace": stage_trace, "replay": stage_replay, "entry": stage_entry}[args.stage](args)
 

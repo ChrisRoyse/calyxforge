@@ -29,7 +29,7 @@ def load(trace_dir):
     """id -> (function row, site row, suite tests list, package), id -> replay row, id -> entry-replay row."""
     atoms, replay, entry = {}, {}, {}
     for f in sorted(os.listdir(trace_dir)):
-        if f.endswith(".summary.json"):
+        if f.endswith(".summary.json"):  # (the .untraced.json lists beside them are read by make_trace only)
             s = json.load(open(os.path.join(trace_dir, f)))
             for fn in s["functions"]:
                 for i, site in fn["sites"].items():

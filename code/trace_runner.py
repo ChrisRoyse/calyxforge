@@ -69,7 +69,7 @@ def main():
     env = dict(os.environ, HARNESS_OUT=res_path, TRACE_OUT=trace_path, TRACE_ROOT=WORK + "/", TRACE_TARGETS="/tmp/targets.json",
                PYTHONPATH=os.pathsep.join(["/harness", "/tools", os.path.join(WORK, info["src"]), WORK]), HOME="/tmp", PYTHONHASHSEED="0")
     cmd = [sys.executable, "-m", "pytest", *info["tests"].split(), "-q", "-p", "harness_plugin", "-p", "trace_plugin", "-p", "no:cacheprovider", "--tb=short", "-o", "addopts=", "-W", "ignore",
-           "--timeout=300", "--timeout-method=signal"]
+           "--timeout=900", "--timeout-method=signal"]
     for d in req.get("deselect", []):
         cmd += ["--deselect", d]
     t0 = time.time()
