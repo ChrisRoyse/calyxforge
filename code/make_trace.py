@@ -67,6 +67,13 @@ def base_facts(raw):
 
 def stage_trace(args):
     atoms, mutants = load_cohort(args)
+    if args.trace_cohort:
+        # The determinism probe re-traces the suite exactly as the full run did: every function of each package the
+        # probe touches is traced, not only the probe's own. What the tracer records can change what a test observes
+        # (tracemalloc peaks, reference counts), so a smaller traced set would be a different run, not the same one again.
+        pkgs = {m["package"] for m in mutants.values()}
+        _, every = load_cohort(argparse.Namespace(data=args.trace_cohort, raw=args.raw))
+        mutants = {k: m for k, m in every.items() if m["package"] in pkgs}
     base = base_facts(args.raw)
     per_pkg = collections.defaultdict(dict)
     for m in mutants.values():
@@ -117,9 +124,14 @@ def stage_trace(args):
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
                      "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": r["untraced_test_count"]}
+    bad = []
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for pkg, status in pool.map(one, sorted(per_pkg)):
             print(json.dumps({"package": pkg, "trace": status}), flush=True)
+            if isinstance(status, str) and status != "kept":
+                bad.append(pkg)
+    if bad:
+        sys.exit(f"trace refused or failed for {len(bad)} package(s): {', '.join(bad)}")
 
 
 def stage_replay(args):
@@ -245,6 +257,7 @@ def main():
     ap.add_argument("--stage", required=True, choices=["trace", "replay", "entry"])
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--untraced-from", help="a trace directory whose lists of untraced tests are to be reused (the determinism probe)")
+    ap.add_argument("--trace-cohort", help="a cohort directory: --stage trace traces every function it holds for the packages in --data (the determinism probe)")
     args = ap.parse_args()
     {"trace": stage_trace, "replay": stage_replay, "entry": stage_entry}[args.stage](args)
 

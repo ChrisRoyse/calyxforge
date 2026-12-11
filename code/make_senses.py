@@ -136,7 +136,7 @@ def family_trace(args, atoms):
             f.writelines(json.dumps(a) + "\n" for a in atoms if key(a) in first)
         for stage in ("trace", "replay", "entry"):
             subprocess.run([sys.executable, os.path.join(HERE, "make_trace.py"), "--data", tmp, "--raw", args.raw, "--image", args.image, "--out", os.path.join(tmp, "trace"), "--stage", stage,
-                            "--workers", str(args.workers), "--untraced-from", args.trace], check=True, stdout=subprocess.DEVNULL)
+                            "--workers", str(args.workers), "--untraced-from", args.trace, "--trace-cohort", args.data], check=True, stdout=sys.stderr)
         again = trace_arrays(os.path.join(tmp, "trace"), atoms[:PROBE_ROWS])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
