@@ -91,6 +91,20 @@ pub fn is_consumed(store: &Store, dataset: &str) -> Result<bool> {
     Ok(store.get(Cf::SealedVerdicts, &consumed_key(dataset))?.is_some())
 }
 
+/// The Sealed-Final ids of a seal that has already been spent. A seal that is
+/// still closed is refused, so this can never be the first look at it.
+pub fn spent_sealed_ids(store: &Store, dataset: &str) -> Result<Vec<String>> {
+    load_manifest(store, dataset)?;
+    if !is_consumed(store, dataset)? {
+        return Err(Refusal::new(
+            Code::ErrValidation,
+            format!("Sealed-Final of '{dataset}' has not been opened"),
+            "only open-sealed-test may open a seal; this reads a spent one",
+        ));
+    }
+    ids_in(store, dataset, Split::SealedFinal)
+}
+
 /// Opens Sealed-Final once. The `CONSUMED` flag and its ledger entry are
 /// committed before any sealed atom id is returned.
 pub fn open_sealed(

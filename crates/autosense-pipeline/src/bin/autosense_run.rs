@@ -157,6 +157,18 @@ enum Cmd {
         report: PathBuf,
     },
     /// Open Sealed-Final ONCE and score every arm on it. Irreversible.
+    /// Scores a prediction file on a seal that is already spent. The result
+    /// is a post-seal supplement: it never enters the sealed verdict.
+    ScorePostSeal {
+        #[command(flatten)]
+        common: Common,
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        predictions: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
+    },
     OpenSealedTest {
         #[command(flatten)]
         common: Common,
@@ -695,6 +707,24 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
             "decision_gate": r.decision_gate.as_ref().map(|g| if g["status"] == "evaluated" { g["result"].clone() } else { g.clone() })})).collect::<Vec<_>>() }))
 }
 
+fn score_post_seal(common: &Common, arm: &str, predictions: &Path, report: &Path) -> Result<Value> {
+    use autosense_pipeline::sealed_test::score_predictions;
+    let store = Store::open_rw(&common.store)?;
+    let ledger = Ledger::new(&store);
+    ledger.verify_chain()?;
+    let ids = autosense::sealed::spent_sealed_ids(&store, &common.dataset)?;
+    let c = Cohort::with_sealed(&common.data, &store, &common.dataset, ids)?;
+    let sealed = c.rows(Split::SealedFinal);
+    let r = score_predictions(&c, &sealed, predictions, arm)?;
+    let sha = sha256_of(predictions)?;
+    let v = json!({ "status": "post-seal-supplement", "dataset": common.dataset, "split": "sealed-final", "rows": sealed.len(),
+        "note": "scored after the seal was spent; not part of the sealed verdict", "predictions_sha256": sha, "arm": r });
+    std::fs::write(report, serde_json::to_vec_pretty(&v).map_err(io)?).map_err(io)?;
+    ledger.append(EntryKind::Note, "post-seal-supplement", json!({ "arm": arm, "predictions_sha256": sha }))?;
+    Ok(json!({ "status": "post-seal-supplement", "arm": arm, "rows": sealed.len(), "coverage": r.coverage,
+        "accuracy": r.accuracy.as_ref().map(|a| [a.lower, a.mean, a.upper]), "ece": r.ece }))
+}
+
 fn describe_inputs(common: &Common) -> Result<Value> {
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Proposer, &[Split::DesignTrain])?;
@@ -851,6 +881,7 @@ fn main() -> ExitCode {
         Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use, no_runtime_gate } => {
             open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use, no_runtime_gate)
         }
+        Cmd::ScorePostSeal { common, arm, predictions, report } => score_post_seal(&common, &arm, &predictions, &report),
         Cmd::GateProbe { common, arm, report } => gate_probe(&common, &arm, &report),
         Cmd::VerifyFsv { common, run } => verify_fsv(&common, &run),
         Cmd::AssaySleep { common, proposals, panel, planted_truth, report, order } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report, order),

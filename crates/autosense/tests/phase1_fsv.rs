@@ -4,7 +4,7 @@
 use autosense::contract::M_MAX;
 use autosense::error::Code;
 use autosense::ledger::{EntryKind, Ledger};
-use autosense::sealed::{is_consumed, open_sealed, persist_seal, read_split};
+use autosense::sealed::{is_consumed, open_sealed, persist_seal, read_split, spent_sealed_ids};
 use autosense::split::{AtomRef, Split, assign, seal};
 use autosense::train_gate::{GateInput, fano_error_floor, hellman_raviv_ceiling, train_gate};
 use autosense::{Cf, Role, Store};
@@ -102,6 +102,17 @@ fn sealed_final_opens_exactly_once() {
     let head = Ledger::new(&store).head().unwrap();
     assert_eq!(open_sealed(&store, "shadowbox.test", &atoms, true).unwrap_err().code, Code::ErrSealedAlreadyConsumed);
     assert_eq!(Ledger::new(&store).head().unwrap(), head, "a refused re-open must not write");
+}
+
+#[test]
+fn a_spent_seal_can_be_reread_but_a_closed_one_cannot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, atoms) = sealed_store(dir.path());
+    assert_eq!(spent_sealed_ids(&store, "shadowbox.test").unwrap_err().code, Code::ErrValidation);
+    assert!(!is_consumed(&store, "shadowbox.test").unwrap(), "reading a closed seal must not open it");
+    let opened: BTreeSet<String> = open_sealed(&store, "shadowbox.test", &atoms, true).unwrap().into_iter().collect();
+    let again: BTreeSet<String> = spent_sealed_ids(&store, "shadowbox.test").unwrap().into_iter().collect();
+    assert_eq!(opened, again);
 }
 
 #[test]
