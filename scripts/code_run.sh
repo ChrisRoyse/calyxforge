@@ -27,10 +27,10 @@ cohort)
   $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "${SEAL_SEED:-$D-seal-20261210}" | cut -c1-900; echo
   ;;
 truth)
-  python3 - "$STORE" "$DATA" "$D" > "$RUN/planted_truth.json" <<'PY'
+  python3 - "$STORE" "$DATA" "$D" "$BIN" > "$RUN/planted_truth.json" <<'PY'
 import collections, json, subprocess, sys
-store, data, ds = sys.argv[1:4]
-ids = lambda role, split: set(json.loads(subprocess.check_output(["target/release/autosense", "read-split", "--store", store, "--dataset", ds, "--role", role, "--split", split]))["ids"])
+store, data, ds, bindir = sys.argv[1:5]
+ids = lambda role, split: set(json.loads(subprocess.check_output([bindir + "/autosense", "read-split", "--store", store, "--dataset", ds, "--role", role, "--split", split]))["ids"])
 train, ev = ids("proposer", "design-train"), ids("certifier", "eval-certify")
 group = {a["id"]: a["group"] for a in map(json.loads, open(data + "/atoms.jsonl"))}
 prior, items = collections.Counter(), collections.Counter()
