@@ -12,11 +12,12 @@ WORKDIR /work
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates crates
+# Tests include truth files from scripts/, so it must be present before they build.
+COPY scripts scripts
 RUN cargo build --release --locked --workspace --exclude autosense-kernel --exclude autosense-ward \
  && cargo test --release --locked --workspace --exclude autosense-kernel --exclude autosense-ward 2>&1 | tee /work/test_log.txt | grep -E "^test result|FAILED|panicked" | sort | uniq -c | tee /work/test_summary.txt \
  && grep -q "test result" /work/test_summary.txt && ! grep -qE "FAILED|panicked" /work/test_summary.txt
 COPY reproduce.sh ./
-COPY scripts scripts
 COPY py py
 COPY code code
 ENTRYPOINT ["./reproduce.sh", "verify-autosense"]
