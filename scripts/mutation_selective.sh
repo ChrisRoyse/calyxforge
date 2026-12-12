@@ -18,7 +18,9 @@ L=(-p autosense --lib selective)
 run $S 's|Ok((1.0 / best).min(1.0))|Ok((0.2 / best).min(1.0))|' "${L[@]}"
 run $S 's|(g.wrong_served - r \* g.served + r \* m) / ((1.0 + r) \* m)|(g.wrong_served - r * g.served + 0.5 * r * m) / ((1.0 + r) * m)|' "${L[@]}"
 run $S 's|if \*p > alpha {|if *p > 1.0 {|' "${L[@]}"
-run $S 's|let lam_max = 0.9 / (1.0 - mu0);|let lam_max = 0.9 / mu0;|' "${L[@]}"
+run $S 's|clamp(0.0, 0.9 / (1.0 - mu_t).max(1e-9))|clamp(0.0, 0.9 / mu_t)|' "${L[@]}"
+run $S 's|        sum += x;|        let _ = x;|' "${L[@]}"
+run $S 's|Some(n) => (n as f64 \* mu0 - sum) / (n - i) as f64,|Some(n) => (n as f64 * mu0 - sum) / (n - i) as f64 + 0.01,|' "${L[@]}"
 run $G 's|    if c.coverage < MIN_COVERAGE {|    if c.coverage < 0.0 {|' -p autosense --lib train_gate
 run $G 's|c.p_value <= c.alpha)|c.p_value <= 1.0)|' -p autosense --lib train_gate
 run $G 's|    if admitted_senses < MIN_SENSES {|    if admitted_senses < 1 {|' -p autosense --lib train_gate
