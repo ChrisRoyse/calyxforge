@@ -128,17 +128,26 @@ def stage_trace(args):
         # then reads empty, as it does for any function whose arguments pickle). The rule is decided by the untouched
         # suite alone. The determinism probe follows whatever the full run settled on for the package.
         prior = os.path.join(args.untraced_from, f"{pkg}.summary.json") if args.untraced_from else None
-        if prior and os.path.exists(prior):
-            modes = [bool(json.load(open(prior)).get("fork_replay"))]
+        prior = json.load(open(prior)) if prior and os.path.exists(prior) else None
+        if prior is not None:
+            modes = [] if prior.get("trace_refused") else [bool(prior.get("fork_replay"))]
         else:
             modes = [True, False] if args.fork_replay else [False]
-        refused = []
+        refused = [prior["trace_refused"]] if prior is not None and prior.get("trace_refused") else []
+        why = refused[0] if refused else None
         for fork in modes:
             why, r, untraced, left_out = run(pkg, fork)
             if why is None:
                 break
             refused.append(("with" if fork else "without") + " fork replay: " + why)
-        if why is not None:
+        if why is not None and (pkg in args.no_trace_ok or (prior is not None and prior.get("trace_refused"))):
+            # No accepted trace, and the package was named beforehand as one that may go without: the record says so, and
+            # every function reads as one the tracer did not find. Nothing from the refused runs is kept.
+            fork, untraced, left_out = False, [], 0
+            r = {"package": pkg, "trace_refused": " | ".join(refused) if prior is None else prior["trace_refused"], "seconds": 0.0, "tests": [], "tests_traced": 0, "found": 0, "with_captures": 0,
+                 "tests_with_entries": 0, "entry_failures": 0, "captures": {}, "entries": {},
+                 "functions": [{"group": f["group"], "found": False, "sites": {x["id"]: {"found": False} for x in f["sites"]}} for f in sorted(per_pkg[pkg].values(), key=lambda f: f["group"])]}
+        elif why is not None:
             return pkg, " | ".join(refused)
         r["fork_replay"] = fork
         r["fork_replay_refusal"] = refused[0] if refused else None
@@ -151,7 +160,7 @@ def stage_trace(args):
         json.dump(r, open(dest + ".tmp", "w"))
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
-                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": r["untraced_test_count"], "fork_replay": fork}
+                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": r["untraced_test_count"], "fork_replay": fork, **({"trace_refused": r["trace_refused"][:300]} if r.get("trace_refused") else {})}
     bad = []
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for pkg, status in pool.map(one, sorted(per_pkg)):
@@ -286,6 +295,7 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--untraced-from", help="a trace directory whose lists of untraced tests are to be reused (the determinism probe)")
     ap.add_argument("--fork-replay", action="store_true", help="give the tracer each function's patches, for fork-at-entry replay where arguments cannot be pickled")
+    ap.add_argument("--no-trace-ok", nargs="*", default=[], help="packages that may be recorded as having no accepted trace (their functions read as not found) instead of stopping the stage")
     ap.add_argument("--trace-cohort", help="a cohort directory: --stage trace traces every function it holds for the packages in --data (the determinism probe)")
     args = ap.parse_args()
     {"trace": stage_trace, "replay": stage_replay, "entry": stage_entry}[args.stage](args)

@@ -63,7 +63,7 @@ sleep)
   ;;
 trace)
   source .venv/bin/activate
-  for st in trace replay entry; do python code/make_trace.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$DATA/trace" --stage $st --workers "${WORKERS:-14}" ${FORK_REPLAY:+--fork-replay}; done
+  for st in trace replay entry; do python code/make_trace.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$DATA/trace" --stage $st --workers "${WORKERS:-14}" ${FORK_REPLAY:+--fork-replay} ${NO_TRACE_OK:+--no-trace-ok $NO_TRACE_OK}; done
   python scripts/check_replay.py "$DATA/trace"
   python code/make_senses.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$RUN/senses_a" --family trace --trace "$DATA/trace" --workers "${WORKERS:-14}"
   # The no-replay candidate set: everything in senses_a except readings that run patched code.

@@ -23,6 +23,9 @@ build)
   [ -n "${SEAL_SEED:-}" ] || { echo "set SEAL_SEED to the value the predeclaration's drand rule gives"; exit 2; }
   $S cohort; $S truth; $S senses; $S trace; $S baseline ;;
 build-from-trace)   # the rest of build, after a trace stage that stopped (2026-12-12: fork replay broke ten suites; see #3)
+  # tqdm: with fork replay its suite times out; without, 2 of 159 tests fail under the tracer and the cap (1%) allows 1.
+  # The cap stays. tqdm's 498 rows read as functions the tracer did not find (#3, D25).
+  export NO_TRACE_OK=tqdm
   $S trace; $S baseline ;;
 arm3a)
   MAX_SHOTS=18 $S sleep a ;;
