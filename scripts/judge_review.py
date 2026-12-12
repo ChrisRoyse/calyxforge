@@ -1,0 +1,57 @@
+"""Judge J5: an independent model (not the builder's, from another lab) reviews a document adversarially.
+
+It sends one document to a local OpenAI-compatible server with a fixed reviewer brief and asks for
+specific failures: leakage of labels into senses, a goalpost moved after the data, a claim the
+evidence in the document does not support, a judge that could not have said no. The request and the
+reply are written verbatim beside each other; nothing is summarised or filtered.
+
+  python judge_review.py --doc <file> [--doc <file> ...] --out <dir> [--url http://127.0.0.1:9931]
+"""
+import argparse
+import hashlib
+import json
+import os
+import time
+import urllib.request
+
+BRIEF = """You are an adversarial reviewer for a machine-learning evaluation. You did not build it and you owe its builder nothing.
+Read the documents and look for these failures, quoting the exact passage for each one you find:
+1. LEAKAGE: any way the evaluation labels, the tests' expected values, or the sealed split could reach the predictor or its senses.
+2. GOALPOST: a criterion, threshold, level or population that was chosen or changed after the relevant data could have been seen.
+3. UNSUPPORTED: a claim the numbers given do not support, or a number given without the population or interval it holds for.
+4. TOOTHLESS JUDGE: a check that could not have failed, or that the builder wrote and is presented as independent.
+5. STATISTICS: an invalid test, a wrong multiplicity correction, dependence between rows ignored, or a bound used outside its assumptions.
+Then give a verdict: ACCEPT (no failure of types 1-2 and nothing serious elsewhere), REVISE (fixable problems), or REJECT.
+Reply with JSON only: {"findings": [{"type": "...", "quote": "...", "why": "...", "severity": "high|medium|low"}], "verdict": "ACCEPT|REVISE|REJECT", "summary": "..."}"""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--doc", action="append", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--url", default="http://127.0.0.1:9931")
+    ap.add_argument("--max-tokens", type=int, default=6000)
+    a = ap.parse_args()
+    docs = []
+    for d in a.doc:
+        text = open(d, encoding="utf-8").read()
+        docs.append({"path": d, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text})
+    user = "\n\n".join(f"=== DOCUMENT {i + 1}: {d['path']} (sha256 {d['sha256']}) ===\n{d['text']}" for i, d in enumerate(docs))
+    req = {"messages": [{"role": "system", "content": BRIEF}, {"role": "user", "content": user}], "temperature": 0.0, "seed": 20261212, "max_tokens": a.max_tokens}
+    t0 = time.time()
+    body = json.dumps(req).encode()
+    r = urllib.request.urlopen(urllib.request.Request(a.url + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}), timeout=3600).read()
+    resp = json.loads(r)
+    models = json.loads(urllib.request.urlopen(a.url + "/v1/models", timeout=30).read())
+    os.makedirs(a.out, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    rec = {"judge": "J5 independent model review", "model": models.get("models", models.get("data", [{}]))[0].get("model") if isinstance(models, dict) else None, "url": a.url, "utc": stamp,
+           "seconds": round(time.time() - t0, 1), "documents": [{k: d[k] for k in ("path", "sha256")} for d in docs], "request": req, "response": resp}
+    path = os.path.join(a.out, f"review_{stamp}.json")
+    json.dump(rec, open(path, "w"), indent=1)
+    content = resp["choices"][0]["message"]["content"]
+    print(json.dumps({"written": path, "reply": content[:4000]}))
+
+
+if __name__ == "__main__":
+    main()

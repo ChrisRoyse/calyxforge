@@ -174,3 +174,22 @@ pub fn train_gate(input: GateInput) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod selective_gate_tests {
+    use super::*;
+
+    fn cert(coverage: f64, p_value: f64) -> SelectiveCertificate {
+        SelectiveCertificate { threshold: 0.9, coverage, p_value, alpha: 0.01 }
+    }
+
+    #[test]
+    fn the_partial_gate_unlocks_only_a_real_certificate_with_enough_coverage() {
+        assert!(train_gate_selective(true, 5, Some(cert(0.45, 0.004))).is_ok());
+        assert_eq!(train_gate_selective(true, 5, Some(cert(0.39, 0.004))).unwrap_err().code, Code::ErrInsufficientBits);
+        assert_eq!(train_gate_selective(true, 5, Some(cert(0.45, 0.02))).unwrap_err().code, Code::ErrValidation);
+        assert_eq!(train_gate_selective(true, 5, None).unwrap_err().code, Code::ErrInsufficientBits);
+        assert_eq!(train_gate_selective(true, 4, Some(cert(0.9, 0.0001))).unwrap_err().code, Code::ErrSensoryGap);
+        assert_eq!(train_gate_selective(false, 9, Some(cert(0.9, 0.0001))).unwrap_err().code, Code::ErrProvisionalAnchor);
+    }
+}
