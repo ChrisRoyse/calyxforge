@@ -62,7 +62,7 @@ TRACE_VIEWS["noreplay"] = TRACE_VIEWS["trace"] + VIEWS["static"]
 TRACE_VIEWS["behaviour"] = TRACE_VIEWS["trace"] + TRACE_VIEWS["replay"] + VIEWS["static"]
 REVEAL = [("senses_a", "reveal"), ("senses_a", "reveal_x_entry")]
 READER_FOLDS = 5
-GB = dict(max_iter=300, learning_rate=0.06, max_leaf_nodes=31, l2_regularization=1.0, early_stopping=True, validation_fraction=0.15, random_state=SEED % (2 ** 31))
+GB = dict(max_iter=300, learning_rate=0.06, max_leaf_nodes=31, l2_regularization=1.0, early_stopping=True, validation_fraction=0.15, random_state=20261210)
 HIDDEN, DIM, EPOCHS, PATIENCE, BATCH, LR, DECAY, DROPOUT, SEED = 64, 8, 300, 20, 256, 1e-3, 1e-2, 0.2, 20261210
 # Collision-contrastive encoders: temperature, anchors per batch, frozen-panel
 # neighbours per anchor. Fixed before any run; trained on the trace views only.
