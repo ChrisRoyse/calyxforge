@@ -63,7 +63,9 @@ if os.environ.get("TRACE_TARGETS"):
 FORK_CAP = 12        # forked calls per function
 FORK_PER_TEST = 2    # at most this many from one test
 FORK_SECONDS = 2.0
+FORK_TRIES = 3       # attempts allowed per reading the caps allow: a call whose untouched version fails in the child still costs seconds
 _forks = collections.defaultdict(list)                # group -> [(test, {mutant id: code})]
+_fork_tries = collections.Counter()                   # group -> forked attempts; (group, test) -> the same, per test
 _patched_code = {}                                     # (group, mutant id) -> code object or a reason it has none
 
 _files = {}
@@ -162,6 +164,8 @@ def _fork(frame, group, test):
     got = _forks[group]
     if len(got) >= FORK_CAP or sum(1 for t, _ in got if t == test) >= FORK_PER_TEST:
         return
+    if _fork_tries[group] >= FORK_TRIES * FORK_CAP or _fork_tries[(group, test)] >= FORK_TRIES * FORK_PER_TEST:
+        return
     _busy[0] = True
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -184,6 +188,8 @@ def _fork(frame, group, test):
         versions = [(None, co)] + [(mid, _patched(group, mid, text, fn)) for mid, text in _patches[group]]
         out = {}
         base = None
+        _fork_tries[group] += 1
+        _fork_tries[(group, test)] += 1
         for mid, code in versions:
             if isinstance(code, str):
                 out[mid] = "unusable"
@@ -500,6 +506,7 @@ def pytest_sessionfinish(session, exitstatus):
             "entry_failures": dict(sorted(_entry_fail.items())),
             "entry_use": {t: _entry_use[t] for t in tests if t in _entry_use},
             "forks": {g: [[t, codes] for t, codes in v] for g, v in sorted(_forks.items())},
+            "fork_tries": {g: n for g, n in sorted((g, n) for g, n in _fork_tries.items() if isinstance(g, str))},
             "checks": {t: _checks[t] for t in tests if _checks.get(t)},
         }, f)
     with open(OUT + ".captures", "wb") as f:
