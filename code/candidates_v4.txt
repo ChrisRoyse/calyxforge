@@ -1,0 +1,14 @@
+# v4 candidate package names (no versions). scripts/resolve_packages.py keeps a name only if its
+# latest release has an sdist with a test directory and no required dependency outside the image,
+# and it was in none of the earlier corpora (v2, rehearsal, v3). The oracle audit then decides.
+roman semver semantic-version aniso8601 pyrfc3339 rfc3339-validator rfc3986-validator rfc3987 uri-template
+ply sly pycparser arpeggio pyleri hjson demjson3 marko mdurl pystache docopt-ng argh plac configargparse python-decouple
+sortedcollections dotmap easydict flatten-dict flatdict dpath heapdict pqdict toposort multipledispatch pluggy iniconfig platformdirs
+pyotp mnemonic bech32 pyaes pydes sqids nanoid python-ulid filetype puremagic python-mimeparse bitmath stringcase nameparser
+python-stdnum pyphen word2number terminaltables colored pypng tokenize-rt asttokens executing gast python-sql ipy geographiclib
+uncertainties asteval py-expression-eval tenacity circuitbreaker retrying pyee python-statemachine automat bashlex gitignore-parser
+braceexpand atomicwrites sqlitedict cachelib expiringdict fuzzywuzzy text-unidecode price-parser jsonpickle cron-descriptor
+pyparsing-ext pybase62 base32-crockford zxcvbn pyjsparser esprima first pipe frozendict shellingham parse-crontab crontab
+pyfiglet webob python-multipart pygments chardet tqdm cloudpickle diskcache peewee elementpath construct colorama
+textwrap3 wrapt pyrsistent humanize-bytes snowballstemmer jsonlines ndjson tablib python-box glob2 natsort pycountry
+iso3166 pycron cssutils mistune-contrib smartypants typogrify python-markdown-math pymdown-extensions-lite ujson-pure
