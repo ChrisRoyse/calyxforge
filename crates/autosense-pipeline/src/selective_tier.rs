@@ -1,0 +1,160 @@
+//! The partial-sufficiency tier on the decision anchor Y_bin (ruling D22).
+//!
+//! 1. Grid (design only): the panel's Y_bin predictor fitted on Design-Train
+//!    scores Design-Select; each coverage in `COVERAGE_GRID` gives a confidence
+//!    threshold, and the sequence starts at the coverage with the most expected
+//!    evidence `coverage * (r - design risk)`, loosening from there.
+//! 2. Calibration (one use of Eval-Certify, `CALIBRATION_SHOTS` shots): the
+//!    predictor fitted on Design-Train + Design-Select scores Eval-Certify; each
+//!    threshold in the sequence is tested in order by the betting test over
+//!    functions; the certified threshold is the last rejected.
+//! 3. Sealed scoring: the SAME predictor (fitted on Design-Train + Design-Select,
+//!    so the certificate applies to it) and the certified threshold are applied
+//!    to Sealed-Final. Served rows are scored; refused rows get a typed refusal.
+
+use crate::anchors::{Outcome, interval};
+use crate::cohort::Cohort;
+use crate::sealed_test::binary_readout;
+use crate::sleep::Cand;
+use autosense::error::{Code, Refusal, Result};
+use autosense::selective::{
+    COVERAGE_GRID, GroupShare, MIN_COVERAGE, SERVED_RISK, calibration_alpha, clopper_pearson_upper, fixed_sequence, permutation, served_risk_pvalue, start_index,
+};
+use autosense::split::Split;
+use autosense::train_gate::SelectiveCertificate;
+use autosense_assay::stack::{Reading, StackOpts, Task, posteriors};
+use rayon::prelude::*;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// Seed of the order the betting test reads functions in; fixed before any label is read.
+pub const BET_SEED: u64 = 0xD22;
+/// Seed of the one-row-per-function draw behind the exact binomial figure reported beside it.
+pub const PICK_SEED: u64 = 0xD22_0001;
+
+/// P(Y_bin = 1) on `eval` rows, from the panel fitted on `train` rows. `cb` is the decision cohort.
+pub fn binary_scores(cb: &Cohort, cands: &[Cand], train: Vec<usize>, eval: Vec<usize>) -> Result<(Vec<f64>, usize)> {
+    if cands.is_empty() {
+        return Err(Refusal::new(Code::ErrValidation, "the tier needs a panel", "seat instruments first"));
+    }
+    let prob = Outcome::new(2, &cb.y, &cb.group, train, eval, StackOpts::default());
+    let readings: Vec<Vec<Reading>> = cands.par_iter().map(|k| prob.read(&k.reading)).collect();
+    let joint: Vec<&[Reading]> = readings.iter().map(Vec::as_slice).collect();
+    let task = Task { classes: 2, y_train: &prob.y_train, g_train: &prob.g_train, y_eval: &prob.y_eval };
+    let (post, unconverged) = posteriors(&task, &joint, &prob.opts);
+    Ok(((0..prob.y_eval.len()).map(|i| post.row(i)[1]).collect(), unconverged))
+}
+
+fn conf_and_wrong(p: &[f64], y: &[usize]) -> (Vec<f64>, Vec<bool>) {
+    p.iter().zip(y).map(|(p, y)| (p.max(1.0 - p), usize::from(*p >= 0.5) != *y)).unzip()
+}
+
+fn shares(conf: &[f64], wrong: &[bool], groups: &[usize], lambda: f64) -> Vec<GroupShare> {
+    let mut by: BTreeMap<usize, (f64, f64, f64)> = BTreeMap::new();
+    for i in 0..conf.len() {
+        let e = by.entry(groups[i]).or_default();
+        let s = conf[i] >= lambda;
+        e.0 += f64::from(u8::from(s && wrong[i]));
+        e.1 += f64::from(u8::from(s));
+        e.2 += 1.0;
+    }
+    by.values().map(|(w, s, n)| GroupShare { wrong_served: w / n, served: s / n }).collect()
+}
+
+/// One seeded row per function, then the exact binomial tail and Clopper-Pearson bound on the served ones.
+fn one_per_function(conf: &[f64], wrong: &[bool], groups: &[usize], lambda: f64, alpha: f64) -> Value {
+    let mut rows: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, g) in groups.iter().enumerate() {
+        rows.entry(*g).or_default().push(i);
+    }
+    let (mut n, mut k) = (0u64, 0u64);
+    for (j, (_, rs)) in rows.iter().enumerate() {
+        let pick = rs[permutation(rs.len(), PICK_SEED ^ j as u64)[0]];
+        if conf[pick] >= lambda {
+            n += 1;
+            k += u64::from(wrong[pick]);
+        }
+    }
+    json!({ "functions": rows.len(), "served": n, "wrong": k, "p_value": autosense::selective::binomial_cdf(k, n, SERVED_RISK), "clopper_pearson_upper": clopper_pearson_upper(k, n, alpha) })
+}
+
+/// Step 1: thresholds and the start of the sequence, from design splits only.
+pub fn design_grid(cb: &Cohort, cands: &[Cand]) -> Result<Value> {
+    let (p, unconverged) = binary_scores(cb, cands, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect))?;
+    let y: Vec<usize> = cb.rows(Split::DesignSelect).iter().map(|i| cb.y[*i]).collect();
+    let (conf, wrong) = conf_and_wrong(&p, &y);
+    let mut sorted = conf.clone();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let (mut thresholds, mut cov, mut risk) = (Vec::new(), Vec::new(), Vec::new());
+    for c in COVERAGE_GRID {
+        let at = ((c * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len()) - 1;
+        let lambda = sorted[at];
+        let served: Vec<usize> = (0..conf.len()).filter(|i| conf[*i] >= lambda).collect();
+        thresholds.push(lambda);
+        cov.push(served.len() as f64 / conf.len() as f64);
+        risk.push(served.iter().filter(|i| wrong[**i]).count() as f64 / served.len().max(1) as f64);
+    }
+    let start = start_index(&cov, &risk, SERVED_RISK);
+    Ok(json!({ "fitted_on": "design-train", "scored_on": "design-select", "rows": conf.len(), "unconverged_fits": unconverged,
+        "coverage_grid": COVERAGE_GRID, "thresholds": thresholds, "design_coverage": cov, "design_risk": risk, "start": start,
+        "sequence": thresholds[start..].to_vec() }))
+}
+
+/// Step 2: test the sequence on `eval` rows with the predictor fitted on `train` rows.
+pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, eval: Vec<usize>, alpha: f64) -> Result<(Value, Option<SelectiveCertificate>)> {
+    let seq: Vec<f64> = grid["sequence"].as_array().ok_or_else(|| Refusal::new(Code::ErrValidation, "grid has no sequence", "run the design grid first"))?.iter().filter_map(Value::as_f64).collect();
+    if seq.is_empty() {
+        return Err(Refusal::new(Code::ErrValidation, "empty threshold sequence", "run the design grid first"));
+    }
+    let y: Vec<usize> = eval.iter().map(|i| cb.y[*i]).collect();
+    let groups: Vec<usize> = eval.iter().map(|i| cb.group[*i]).collect();
+    let (p, unconverged) = binary_scores(cb, cands, train, eval)?;
+    let (conf, wrong) = conf_and_wrong(&p, &y);
+    let mut rows = Vec::new();
+    let mut pv = Vec::new();
+    for lambda in &seq {
+        let sh = shares(&conf, &wrong, &groups, *lambda);
+        let pval = served_risk_pvalue(&sh, SERVED_RISK, alpha, BET_SEED)?;
+        let served = conf.iter().filter(|c| **c >= *lambda).count();
+        let errs = (0..conf.len()).filter(|i| conf[*i] >= *lambda && wrong[*i]).count();
+        pv.push(pval);
+        rows.push(json!({ "threshold": lambda, "coverage": served as f64 / conf.len() as f64, "served": served, "wrong_served": errs,
+            "risk_served": errs as f64 / served.max(1) as f64, "p_value": pval, "one_row_per_function": one_per_function(&conf, &wrong, &groups, *lambda, alpha) }));
+    }
+    let cert = fixed_sequence(&pv, alpha).map(|j| SelectiveCertificate { threshold: seq[j], coverage: rows[j]["coverage"].as_f64().unwrap_or(0.0), p_value: pv[j], alpha });
+    Ok((json!({ "risk_ceiling": SERVED_RISK, "alpha": alpha, "rows": conf.len(), "functions": shares(&conf, &wrong, &groups, 0.0).len(), "unconverged_fits": unconverged,
+        "tested_in_order": rows, "certified": cert, "min_coverage": MIN_COVERAGE }), cert))
+}
+
+/// Step 3: the certified threshold on `eval` rows (Sealed-Final), the same predictor. Returns the report and,
+/// per row, the answer served (`None` = refused).
+pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train: Vec<usize>, eval: Vec<usize>) -> Result<(Value, Vec<Option<usize>>)> {
+    let y: Vec<usize> = eval.iter().map(|i| cb.y[*i]).collect();
+    let groups: Vec<usize> = eval.iter().map(|i| cb.group[*i]).collect();
+    let (p, unconverged) = binary_scores(cb, cands, train, eval)?;
+    let (conf, wrong) = conf_and_wrong(&p, &y);
+    let served: Vec<usize> = (0..conf.len()).filter(|i| conf[*i] >= cert.threshold).collect();
+    let answers: Vec<Option<usize>> = (0..conf.len()).map(|i| (conf[i] >= cert.threshold).then(|| usize::from(p[i] >= 0.5))).collect();
+    let coverage = served.len() as f64 / conf.len().max(1) as f64;
+    if served.is_empty() {
+        return Ok((json!({ "status": "nothing served", "coverage": 0.0, "verified": false }), answers));
+    }
+    let w: Vec<f64> = served.iter().map(|i| f64::from(u8::from(wrong[*i]))).collect();
+    let g: Vec<usize> = served.iter().map(|i| groups[*i]).collect();
+    let risk = interval(&w, &g)?;
+    let post: Vec<f64> = served.iter().flat_map(|i| [1.0 - p[*i], p[*i]]).collect();
+    let ys: Vec<usize> = served.iter().map(|i| y[*i]).collect();
+    let region = binary_readout(&post, 2, &ys, &g, 1).unwrap_or_else(|e| json!({ "refusal": e }));
+    let verified = coverage >= MIN_COVERAGE && risk.upper <= SERVED_RISK;
+    let refused = conf.len() - served.len();
+    Ok((json!({ "status": "evaluated", "threshold": cert.threshold, "rows": conf.len(), "served": served.len(), "refused": refused, "coverage": coverage,
+        "risk_served": risk, "one_row_per_function": one_per_function(&conf, &wrong, &groups, cert.threshold, risk.alpha),
+        "served_region_bits": region, "unconverged_fits": unconverged,
+        "refusal_for_unserved": { "code": "ERR_INSUFFICIENT_BITS", "message": format!("confidence below the certified threshold {:.6}; the panel is not certified sufficient for this query", cert.threshold) },
+        "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK } }), answers))
+}
+
+/// The calibration level for D22.
+pub fn alpha() -> f64 {
+    calibration_alpha()
+}

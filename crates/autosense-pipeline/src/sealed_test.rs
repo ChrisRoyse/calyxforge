@@ -66,6 +66,10 @@ pub struct ArmResult {
     /// this field existed, and written back without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_gate: Option<Value>,
+    /// The partial-sufficiency tier (D22) on Y_bin: the certified threshold applied to
+    /// this split, with the Ward guard on served answers only. Absent where no tier was calibrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selective: Option<Value>,
     pub notes: Vec<String>,
 }
 
@@ -240,6 +244,7 @@ pub fn score_panel_arm_full(c: &Cohort, arm: &PanelArm, train_splits: &[Split], 
         binary: Some(Value::Null),
         runtime_gate: Value::Null,
         decision_gate: None,
+        selective: None,
         notes,
     };
     let mut result = result;
@@ -298,6 +303,7 @@ pub fn score_predictions(c: &Cohort, rows: &[usize], path: &Path, arm: &str) -> 
         binary: Some(Value::Null),
         runtime_gate: Value::Null,
         decision_gate: None,
+        selective: None,
         notes: vec![format!("{} of {} answered rows gave a confidence", conf.len(), answered)],
     })
 }

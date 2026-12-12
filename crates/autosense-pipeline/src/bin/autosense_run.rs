@@ -156,7 +156,27 @@ enum Cmd {
         #[arg(long)]
         report: PathBuf,
     },
-    /// Open Sealed-Final ONCE and score every arm on it. Irreversible.
+    /// D22 on design splits only: the threshold grid, then the sequence tested on
+    /// Design-Select with the predictor fitted on Design-Train. Spends no shot.
+    SelectiveProbe {
+        #[command(flatten)]
+        common: Common,
+        /// `name=path` of an admitted panel.
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        report: PathBuf,
+    },
+    /// D22 calibration, once per arm: the grid from design splits, then
+    /// CALIBRATION_SHOTS Eval-Certify shots and the fixed-sequence test there.
+    SelectiveCalibrate {
+        #[command(flatten)]
+        common: Common,
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        report: PathBuf,
+    },
     /// Scores a prediction file on a seal that is already spent. The result
     /// is a post-seal supplement: it never enters the sealed verdict.
     ScorePostSeal {
@@ -187,6 +207,9 @@ enum Cmd {
         /// Open the seal without the Ward guard. Without this flag a binary built without the `ward` feature refuses.
         #[arg(long)]
         no_runtime_gate: bool,
+        /// `arm=calibration.json`: apply that arm's certified D22 threshold to the sealed rows.
+        #[arg(long, value_delimiter = ',')]
+        selective: Vec<String>,
     },
     /// Sleep: sandbox checks, Design-Select screen, Eval-Certify certification.
     AssaySleep {
@@ -617,7 +640,7 @@ fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &
     Ok(json!({ "status": "dry-run", "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "accuracy": r.accuracy.as_ref().map(|a| a.mean), "ece": r.ece, "runtime_gate": r.runtime_gate["result"], "decision_gate": r.decision_gate.as_ref().map(|g| if g["status"] == "evaluated" { g["result"].clone() } else { g.clone() })})).collect::<Vec<_>>() }))
 }
 
-fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool, no_runtime_gate: bool) -> Result<Value> {
+fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, accept: Option<f64>, out: &Path, confirm: bool, no_runtime_gate: bool, selective: &[String]) -> Result<Value> {
     use autosense_pipeline::sealed_test::{ArmResult, Scored, WIRE_FORMAT, load_arm, merkle_root_values, read_predictions, score_panel_arm_full, score_predictions};
     if !cfg!(feature = "ward") && !no_runtime_gate {
         return Err(Refusal::new(Code::ErrValidation, "this binary cannot run the Ward guard, and the seal can be opened once", "use the binary built with --features ward, or pass --no-runtime-gate to open without it"));
@@ -626,6 +649,11 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
     let ledger = Ledger::new(&store);
     ledger.verify_chain()?;
     let arms = parse_arms(arms)?;
+    for name in selective {
+        if !arms.iter().any(|a| &a.name == name && a.admitted) {
+            return Err(Refusal::new(Code::ErrValidation, format!("--selective names '{name}', which is not an admitted arm of this test"), "name an admitted arm"));
+        }
+    }
     // 1. Every arm must load on the non-sealed splits before the seal is spent.
     {
         let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
@@ -688,6 +716,9 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
         };
         attach_gates(&c, &common.dataset, &mut scored, &sealed, r.map(|r| (r, answers)));
     }
+    if let Err(e) = attach_selective(common, &ledger, &c, &mut scored, selective, &sealed) {
+        failures.push(json!({ "arm": "selective", "refusal": e }));
+    }
     let mut results: Vec<ArmResult> = scored.into_iter().map(|s| s.result).collect();
     results.extend(arm1.map(|a| a.0));
     // 4. One verdict.
@@ -704,7 +735,114 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
         "arms": results.iter().map(|r| json!({"arm": r.arm, "served": r.served, "coverage": r.coverage, "accuracy": r.accuracy.as_ref().map(|a| [a.lower, a.mean, a.upper]), "ece": r.ece,
             "certified_bits": r.sufficiency.as_ref().map(|s| s.certified_bits), "entropy": r.sufficiency.as_ref().map(|s| s.eval_entropy_bits),
             "runtime_gate": if r.runtime_gate["status"] == "evaluated" { r.runtime_gate["result"].clone() } else { r.runtime_gate.clone() },
-            "decision_gate": r.decision_gate.as_ref().map(|g| if g["status"] == "evaluated" { g["result"].clone() } else { g.clone() })})).collect::<Vec<_>>() }))
+            "decision_gate": r.decision_gate.as_ref().map(|g| if g["status"] == "evaluated" { g["result"].clone() } else { g.clone() }),
+            "selective": r.selective.as_ref().map(|v| json!({ "status": v["status"], "coverage": v["coverage"], "risk_served": v["risk_served"], "verified": v["verified"] }))})).collect::<Vec<_>>() }))
+}
+
+/// The decision cohort and an admitted arm's readings over every row of `c`.
+fn selective_inputs(common: &Common, c: &Cohort, arm: &str) -> Result<(Cohort, Vec<Cand>, String)> {
+    let a = parse_arms(&[arm.to_string()])?.remove(0);
+    if !a.admitted {
+        return Err(Refusal::new(Code::ErrValidation, "the tier is calibrated only for an admitted panel", "pass name=panel.json"));
+    }
+    let k = autosense_pipeline::sealed_test::binary_positive_class(&common.data)
+        .ok_or_else(|| Refusal::new(Code::ErrValidation, "the cohort names no decision anchor", "add y_bin_positive_class to the manifest"))?;
+    let (sources, base) = autosense_pipeline::sealed_test::load_arm(&a)?;
+    Ok((c.decision(k), readings(&sources, c, &base)?, a.name))
+}
+
+fn selective_probe(common: &Common, arm: &str, report: &Path) -> Result<Value> {
+    use autosense_pipeline::selective_tier::{alpha, calibrate, design_grid};
+    let store = Store::open_ro(&common.store)?;
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
+    let (cb, cands, name) = selective_inputs(common, &c, arm)?;
+    let grid = design_grid(&cb, &cands)?;
+    let (cal, cert) = calibrate(&cb, &cands, &grid, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect), alpha())?;
+    let gate = autosense::train_gate::train_gate_selective(true, cands.len(), cert);
+    let body = json!({ "status": "selective-probe", "note": "design splits only: the 'calibration' here is on Design-Select, the split the grid was chosen on, so it is optimistic and certifies nothing",
+        "dataset": common.dataset, "arm": name, "grid": grid, "calibration_on_design_select": cal, "gate_if_this_were_eval_certify": match gate { Ok(g) => json!(g), Err(r) => json!(r) } });
+    std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
+    Ok(json!({ "status": "selective-probe", "arm": body["arm"], "start": body["grid"]["start"], "certified": body["calibration_on_design_select"]["certified"], "gate": body["gate_if_this_were_eval_certify"] }))
+}
+
+fn selective_subject(arm: &str) -> String {
+    format!("selective:{arm}")
+}
+
+fn selective_calibrate(common: &Common, arm: &str, report: &Path) -> Result<Value> {
+    use autosense::selective::CALIBRATION_SHOTS;
+    use autosense_pipeline::selective_tier::{alpha, calibrate, design_grid};
+    let store = Store::open_rw(&common.store)?;
+    let ledger = Ledger::new(&store);
+    ledger.verify_chain()?;
+    // The grid is fixed on design splits before any Eval-Certify label is read.
+    let design = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
+    let (cbd, cands_d, name) = selective_inputs(common, &design, arm)?;
+    let subject = selective_subject(&name);
+    if ledger.entries()?.iter().any(|e| e.subject == subject) {
+        return Err(Refusal::new(Code::ErrValidation, format!("'{subject}' was already calibrated; the calibration is single-use"), "report the calibration on record"));
+    }
+    let grid = design_grid(&cbd, &cands_d)?;
+    ledger.append(EntryKind::Note, &format!("{subject}:grid"), json!({ "grid": grid }))?;
+    for _ in 0..CALIBRATION_SHOTS {
+        ledger.reserve_eval_shot(&subject)?;
+    }
+    let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
+    let (cb, cands, _) = selective_inputs(common, &c, arm)?;
+    let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
+    let (cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha())?;
+    let gate = autosense::train_gate::train_gate_selective(true, cands.len(), cert);
+    let gate_v = match &gate { Ok(g) => json!({ "status": "UNLOCKED_PARTIAL", "certificate": g }), Err(r) => json!({ "status": "refused", "refusal": r }) };
+    ledger.append(EntryKind::EvalCertifyResult, &subject, json!({ "certificate": cert, "gate": gate_v, "panel": cands.iter().map(|k| k.source.sha256()).collect::<Vec<_>>() }))?;
+    let body = json!({ "status": "selective-calibration", "dataset": common.dataset, "arm": name, "shots": CALIBRATION_SHOTS, "grid": grid, "calibration": cal, "gate": gate_v });
+    std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
+    Ok(json!({ "status": "selective-calibration", "arm": name, "certified": cert, "gate": body["gate"]["status"] }))
+}
+
+/// The certificate the ledger holds for `arm`, if its calibration unlocked the tier.
+fn selective_certificate(ledger: &Ledger, arm: &str) -> Result<std::result::Result<autosense::train_gate::SelectiveCertificate, Value>> {
+    let subject = selective_subject(arm);
+    let e = ledger.entries()?.into_iter().find(|e| e.kind == EntryKind::EvalCertifyResult && e.subject == subject);
+    Ok(match e {
+        None => Err(json!({ "status": "not calibrated", "reason": format!("no ledger result for '{subject}'") })),
+        Some(e) if e.payload["gate"]["status"] == "UNLOCKED_PARTIAL" => serde_json::from_value(e.payload["gate"]["certificate"].clone()).map_err(|err| json!({ "status": "unreadable", "reason": err.to_string() })),
+        Some(e) => Err(json!({ "status": "not served", "reason": "the calibration did not unlock the tier", "gate": e.payload["gate"] })),
+    })
+}
+
+/// D22 on the sealed rows for each named arm: the ledger's certificate, the predictor
+/// fitted on the two design splits, and the Ward guard on served answers only.
+fn attach_selective(common: &Common, ledger: &Ledger, c: &Cohort, scored: &mut [autosense_pipeline::sealed_test::Scored], names: &[String], rows: &[usize]) -> Result<()> {
+    let Some(k) = autosense_pipeline::sealed_test::binary_positive_class(&common.data) else { return Ok(()) };
+    let cb = c.decision(k);
+    let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
+    for name in names {
+        let Some(s) = scored.iter_mut().find(|s| &s.result.arm == name) else { continue };
+        let v = match selective_certificate(ledger, name)? {
+            Err(v) => v,
+            Ok(cert) => match autosense_pipeline::selective_tier::evaluate(&cb, &s.cands, &cert, train.clone(), rows.to_vec()) {
+                Err(e) => json!({ "status": "refused", "refusal": e }),
+                Ok((mut v, answers)) => {
+                    v["certificate"] = json!(cert);
+                    #[cfg(feature = "ward")]
+                    {
+                        v["ward_on_served"] = match autosense_pipeline::ward_gate::WardGate::fit(&cb, &s.cands, &format!("{}#y_bin", common.dataset)) {
+                            Ok(g) => judge(&cb, &g, &s.cands, rows, &answers),
+                            Err(e) => json!({ "status": "refused", "refusal": e }),
+                        };
+                    }
+                    #[cfg(not(feature = "ward"))]
+                    {
+                        let _ = &answers;
+                        v["ward_on_served"] = json!({ "status": "not built", "reason": "this binary was built without the `ward` feature" });
+                    }
+                    v
+                }
+            },
+        };
+        s.result.selective = Some(v);
+    }
+    Ok(())
 }
 
 fn score_post_seal(common: &Common, arm: &str, predictions: &Path, report: &Path) -> Result<Value> {
@@ -878,8 +1016,10 @@ fn main() -> ExitCode {
         Cmd::DescribeInputs { common } => describe_inputs(&common),
         Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),
         Cmd::DryRunArms { common, arms, accept_error_ceiling, report } => dry_run_arms(&common, &arms, accept_error_ceiling, &report),
-        Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use, no_runtime_gate } => {
-            open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use, no_runtime_gate)
+        Cmd::SelectiveProbe { common, arm, report } => selective_probe(&common, &arm, &report),
+        Cmd::SelectiveCalibrate { common, arm, report } => selective_calibrate(&common, &arm, &report),
+        Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use, no_runtime_gate, selective } => {
+            open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use, no_runtime_gate, &selective)
         }
         Cmd::ScorePostSeal { common, arm, predictions, report } => score_post_seal(&common, &arm, &predictions, &report),
         Cmd::GateProbe { common, arm, report } => gate_probe(&common, &arm, &report),

@@ -10,6 +10,7 @@ pub mod gpu;
 pub mod ledger;
 pub mod oracle;
 pub mod sealed;
+pub mod selective;
 pub mod split;
 pub mod store;
 pub mod train_gate;

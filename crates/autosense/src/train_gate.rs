@@ -82,6 +82,55 @@ pub fn train_gate_bounded(input: GateInput, accept_error_ceiling: Option<f64>) -
     }
 }
 
+/// What the calibration certified for the partial-sufficiency tier (D22).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SelectiveCertificate {
+    /// Serve when the predictor's confidence is at least this.
+    pub threshold: f64,
+    /// Served share of Eval-Certify rows at that threshold.
+    pub coverage: f64,
+    /// p-value of "risk among served >= SERVED_RISK" at that threshold.
+    pub p_value: f64,
+    pub alpha: f64,
+}
+
+/// The partial-sufficiency gate (D22): grounding and the five-sense floor are
+/// unchanged; in place of "certified bits >= H(Y) on every query" it requires
+/// a Learn-then-Test certificate that risk among served queries is at most
+/// `SERVED_RISK`, with Eval-Certify coverage at least `MIN_COVERAGE`. The strict
+/// gate is still computed and reported beside it by every caller.
+pub fn train_gate_selective(anchor_grounded: bool, admitted_senses: usize, certificate: Option<SelectiveCertificate>) -> Result<SelectiveCertificate> {
+    use crate::selective::{MIN_COVERAGE, SERVED_RISK};
+    if !anchor_grounded {
+        return Err(Refusal::new(Code::ErrProvisionalAnchor, "the anchor is not grounded", "ground the anchor"));
+    }
+    if admitted_senses < MIN_SENSES {
+        return Err(Refusal::new(
+            Code::ErrSensoryGap,
+            format!("{admitted_senses} admitted senses, below the floor of {MIN_SENSES}"),
+            "commission an instrument on different associations; serve nothing",
+        ));
+    }
+    let Some(c) = certificate else {
+        return Err(Refusal::new(
+            Code::ErrInsufficientBits,
+            format!("no threshold certified risk <= {SERVED_RISK} among served queries"),
+            "serve nothing; widen what the panel sees, then calibrate on a fresh cohort",
+        ));
+    };
+    if !(c.coverage.is_finite() && c.threshold.is_finite() && c.p_value <= c.alpha) {
+        return Err(Refusal::new(Code::ErrValidation, "the certificate is not a rejection at its own level", "recompute the calibration"));
+    }
+    if c.coverage < MIN_COVERAGE {
+        return Err(Refusal::new(
+            Code::ErrInsufficientBits,
+            format!("certified threshold serves {:.4} of Eval-Certify, below {MIN_COVERAGE}", c.coverage),
+            "serve nothing under the tier; the certificate is reported, not used",
+        ));
+    }
+    Ok(c)
+}
+
 pub fn train_gate(input: GateInput) -> Result<()> {
     if !input.anchor_grounded {
         return Err(Refusal::new(

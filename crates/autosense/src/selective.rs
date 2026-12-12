@@ -1,0 +1,237 @@
+//! The partial-sufficiency tier (ruling D22): serve where certified, refuse elsewhere.
+//!
+//! A serve/refuse rule "answer when confidence >= lambda" is certified by
+//! Learn-then-Test (Angelopoulos et al. 2021): each candidate threshold is a
+//! null hypothesis "risk among served queries >= r", tested in a fixed
+//! sequence chosen before the calibration labels are read; the certified
+//! threshold is the last one rejected before the first failure. The p-value is
+//! the Waudby-Smith & Ramdas betting test on one bounded value per function,
+//! so rows of the same function are never treated as independent.
+//!
+//! Everything here is arithmetic on numbers the caller supplies; nothing reads
+//! a split.
+
+use crate::contract::{FAMILY_ALPHA, M_MAX};
+use crate::error::{Code, Refusal, Result};
+
+/// Risk ceiling among served queries (D22).
+pub const SERVED_RISK: f64 = 0.05;
+/// Eval-Certify shots the calibration spends: its level is this many shots' share of the family budget.
+pub const CALIBRATION_SHOTS: u64 = 10;
+/// Smallest served share, on Eval-Certify and on Sealed-Final, for the tier to count as unlocked.
+pub const MIN_COVERAGE: f64 = 0.40;
+/// Candidate coverages on design data, strictest first.
+pub const COVERAGE_GRID: [f64; 16] = [0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95];
+
+/// Level of the calibration test: `CALIBRATION_SHOTS` Bonferroni shares of the family budget.
+pub fn calibration_alpha() -> f64 {
+    FAMILY_ALPHA * CALIBRATION_SHOTS as f64 / M_MAX as f64
+}
+
+/// Deterministic permutation (SplitMix64-driven Fisher-Yates); the order the betting test reads groups in.
+pub fn permutation(n: usize, seed: u64) -> Vec<usize> {
+    let mut s = seed;
+    let mut next = move || {
+        s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut p: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = (next() % (i as u64 + 1)) as usize;
+        p.swap(i, j);
+    }
+    p
+}
+
+/// p-value for H0: E[u] >= mu0, with every u in [0, 1] and the u independent.
+/// Capital `prod (1 + lambda_i (mu0 - u_i))` with predictable bets is a
+/// nonnegative supermartingale under H0; by Ville's inequality
+/// `1 / max capital` is a valid p-value.
+pub fn betting_pvalue(u: &[f64], mu0: f64, alpha: f64, seed: u64) -> Result<f64> {
+    if !(mu0 > 0.0 && mu0 < 1.0) || !(alpha > 0.0 && alpha < 1.0) {
+        return Err(Refusal::new(Code::ErrValidation, "mu0 and alpha must lie in (0, 1)", "pass a level and a null mean inside (0, 1)"));
+    }
+    if u.iter().any(|x| !x.is_finite() || *x < 0.0 || *x > 1.0) {
+        return Err(Refusal::new(Code::ErrValidation, "every value must lie in [0, 1]", "rescale the statistic before testing"));
+    }
+    let n = u.len().max(1) as f64;
+    let lam_max = 0.75 / (1.0 - mu0);
+    let (mut cap, mut best, mut m, mut s2) = (1.0f64, 1.0f64, 0.5f64, 0.25f64);
+    for (i, k) in permutation(u.len(), seed).into_iter().enumerate() {
+        let x = u[k];
+        // The bet uses only values already seen (m and s2 before this one).
+        let lam = lam_max.min((2.0 * (1.0 / alpha).ln() / (n * s2)).sqrt());
+        cap *= 1.0 + lam * (mu0 - x);
+        best = best.max(cap);
+        let t = (i + 2) as f64;
+        m += (x - m) / t;
+        s2 = (s2 + ((x - m) * (x - m) - s2) / t).max(1e-4);
+    }
+    Ok((1.0 / best).min(1.0))
+}
+
+/// Per function: share of its rows served and wrong, share served.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GroupShare {
+    pub wrong_served: f64,
+    pub served: f64,
+}
+
+/// p-value for "risk among served >= r" over functions: the statistic
+/// `(wrong_served - r * served + r) / (1 + r)` lies in [0, 1] and has mean
+/// at least `r / (1 + r)` under the null.
+pub fn served_risk_pvalue(groups: &[GroupShare], r: f64, alpha: f64, seed: u64) -> Result<f64> {
+    let u: Vec<f64> = groups.iter().map(|g| ((g.wrong_served - r * g.served + r) / (1.0 + r)).clamp(0.0, 1.0)).collect();
+    betting_pvalue(&u, r / (1.0 + r), alpha, seed)
+}
+
+fn ln_choose(n: u64, k: u64) -> f64 {
+    let lg = |x: u64| -> f64 { (1..=x).map(|v| (v as f64).ln()).sum() };
+    lg(n) - lg(k) - lg(n - k)
+}
+
+/// P(X <= k) for X ~ Binomial(n, p).
+pub fn binomial_cdf(k: u64, n: u64, p: f64) -> f64 {
+    if k >= n {
+        return 1.0;
+    }
+    if p <= 0.0 {
+        return 1.0;
+    }
+    if p >= 1.0 {
+        return 0.0;
+    }
+    (0..=k).map(|j| (ln_choose(n, j) + j as f64 * p.ln() + (n - j) as f64 * (1.0 - p).ln()).exp()).sum::<f64>().min(1.0)
+}
+
+/// One-sided Clopper-Pearson upper bound at level `alpha` for k errors in n.
+pub fn clopper_pearson_upper(k: u64, n: u64, alpha: f64) -> f64 {
+    if n == 0 || k >= n {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (k as f64 / n as f64, 1.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if binomial_cdf(k, n, mid) > alpha { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
+/// Index of the last hypothesis rejected before the first that is not; `None` if the first fails.
+pub fn fixed_sequence(pvalues: &[f64], alpha: f64) -> Option<usize> {
+    let mut last = None;
+    for (j, p) in pvalues.iter().enumerate() {
+        if *p > alpha {
+            break;
+        }
+        last = Some(j);
+    }
+    last
+}
+
+/// The design-chosen start of the sequence: the coverage with the most
+/// expected evidence against the null, `coverage * (r - design risk)`.
+pub fn start_index(design_coverage: &[f64], design_risk: &[f64], r: f64) -> usize {
+    let mut best = (0, f64::NEG_INFINITY);
+    for (j, (c, k)) in design_coverage.iter().zip(design_risk).enumerate() {
+        let e = c * (r - k);
+        if e > best.1 {
+            best = (j, e);
+        }
+    }
+    best.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binomial_matches_closed_forms() {
+        assert!((binomial_cdf(0, 10, 0.1) - 0.9f64.powi(10)).abs() < 1e-12);
+        assert!((binomial_cdf(1, 2, 0.5) - 0.75).abs() < 1e-12);
+        // Clopper-Pearson with k = 0: 1 - alpha^(1/n).
+        assert!((clopper_pearson_upper(0, 100, 0.01) - (1.0 - 0.01f64.powf(0.01))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fixed_sequence_stops_at_the_first_failure() {
+        assert_eq!(fixed_sequence(&[0.001, 0.002, 0.5, 0.001], 0.01), Some(1));
+        assert_eq!(fixed_sequence(&[0.5, 0.001], 0.01), None);
+    }
+
+    fn rng(seed: u64) -> impl FnMut() -> f64 {
+        let mut s = seed;
+        move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+    }
+
+    /// Under the null (risk among served exactly r, errors clustered within
+    /// functions), the test rejects at most alpha of the time.
+    #[test]
+    fn betting_test_holds_its_level_under_clustered_nulls() {
+        let (r, alpha, trials) = (0.05, 0.05, 400);
+        let mut rejected = 0;
+        let mut draw = rng(11);
+        for t in 0..trials {
+            // Each function: 6 rows, served with prob 0.6; a function is "bad" with prob 0.05 and then every served row is wrong.
+            let groups: Vec<GroupShare> = (0..500)
+                .map(|_| {
+                    let bad = draw() < r;
+                    let served = (0..6).filter(|_| draw() < 0.6).count() as f64 / 6.0;
+                    GroupShare { wrong_served: if bad { served } else { 0.0 }, served }
+                })
+                .collect();
+            if served_risk_pvalue(&groups, r, alpha, t).unwrap() <= alpha {
+                rejected += 1;
+            }
+        }
+        assert!((rejected as f64) <= alpha * trials as f64 + 3.0 * (alpha * trials as f64).sqrt(), "rejected {rejected} of {trials}");
+    }
+
+    /// The same nulls read as independent rows (what this module refuses to
+    /// do) reject far more often than alpha: the check can fail.
+    #[test]
+    fn treating_clustered_rows_as_independent_breaks_the_level() {
+        let (r, alpha, trials) = (0.05, 0.05, 200);
+        let mut rejected = 0;
+        let mut draw = rng(12);
+        for t in 0..trials {
+            let mut rows = Vec::new();
+            for _ in 0..500 {
+                let bad = draw() < r;
+                for _ in 0..6 {
+                    if draw() < 0.6 {
+                        rows.push(GroupShare { wrong_served: f64::from(u8::from(bad)), served: 1.0 });
+                    }
+                }
+            }
+            // A one-sided binomial test on rows, as if they were independent, at the null r.
+            let k = rows.iter().filter(|g| g.wrong_served > 0.0).count() as u64;
+            let p = binomial_cdf(k, rows.len() as u64, r);
+            if p <= alpha {
+                rejected += 1;
+            }
+            let _ = t;
+        }
+        assert!(rejected as f64 > 2.0 * alpha * trials as f64, "rejected only {rejected} of {trials}");
+    }
+
+    /// Under a clear alternative (risk 0.01 among half the rows served) the test rejects at alpha 0.01.
+    #[test]
+    fn betting_test_has_power_against_a_low_risk() {
+        let mut draw = rng(13);
+        let groups: Vec<GroupShare> = (0..500)
+            .map(|_| {
+                let served = (0..6).filter(|_| draw() < 0.55).count() as f64 / 6.0;
+                GroupShare { wrong_served: if draw() < 0.01 { served } else { 0.0 }, served }
+            })
+            .collect();
+        assert!(served_risk_pvalue(&groups, 0.05, 0.01, 1).unwrap() < 0.01);
+    }
+}

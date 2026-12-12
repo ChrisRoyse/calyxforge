@@ -11,6 +11,7 @@ pub mod sleep;
 pub mod collisions;
 pub mod llm_import;
 pub mod sealed_test;
+pub mod selective_tier;
 pub mod runtime_gate;
 #[cfg(feature = "ward")]
 pub mod ward_gate;
