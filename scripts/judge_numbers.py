@@ -159,7 +159,7 @@ def main():
         check(f"threshold {lam:.6f}: served and wrong counts", len(served) == t["served"] and wrong == t["wrong_served"], {"served": [len(served), t["served"]], "wrong": [wrong, t["wrong_served"]]})
         pj = judge_p(betting_mart, lambda_aKelly, crows, lam, order_seed ^ 0xC0F5E9, population)
         pr = agrapa_p(statistic(per_function(crows, lam)), R / (1 + R), population, order_seed)
-        check(f"threshold {lam:.6f}: the pipeline's p-value, recomputed", abs(pr - t["p_value"]) <= 1e-9 * max(1.0, pr), [pr, t["p_value"]])
+        check(f"threshold {lam:.6f}: the pipeline's p-value, recomputed", abs(pr - t["p_value"]) <= 1e-9 * max(abs(pr), 1e-300), [pr, t["p_value"]])
         decided.append({"threshold": lam, "pipeline_p": t["p_value"], "recomputed_p": pr, "confseq_p": pj, "pipeline_rejects": t["p_value"] <= alpha, "confseq_rejects": pj <= alpha})
     # The pipeline's certificate must be what its own p-values give under the fixed-sequence rule.
     own = None
