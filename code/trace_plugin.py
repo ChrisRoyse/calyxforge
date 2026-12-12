@@ -472,15 +472,37 @@ def _tracer(frame, event, arg):
     return _local_for(fid, group)
 
 
+# A suite that draws random numbers makes different calls on every run, and a reading of it would not repeat. Under the
+# tracer each test starts from the same state: `random` is seeded from the test's id, and the operating system's
+# randomness (os.urandom, and through it SystemRandom, secrets, uuid4) is a counter hashed with that id.
+import hashlib as _hashlib
+import random as _random
+
+_draws = [0]
+
+
+def _urandom(n):
+    out = b""
+    while len(out) < n:
+        _draws[0] += 1
+        out += _hashlib.sha256(f"autosense-trace|{_current[0]}|{_draws[0]}".encode()).digest()
+    return out[:n]
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_protocol(item, nextitem):
     _current[0] = item.nodeid
+    _draws[0] = 0
+    _random.seed(item.nodeid)
     yield
     _current[0] = None
 
 
 def pytest_sessionstart(session):
     if ROOT:
+        os.urandom = _urandom
+        _random._urandom = _urandom
+        _random.seed("autosense-trace")   # collection imports the test modules: module-level draws repeat too
         threading.settrace(_tracer)
         sys.settrace(_tracer)
 
