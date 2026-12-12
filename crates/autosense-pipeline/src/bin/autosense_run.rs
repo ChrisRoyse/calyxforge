@@ -172,6 +172,10 @@ enum Cmd {
         arm: String,
         #[arg(long)]
         report: PathBuf,
+        /// Exercise the without-replacement arithmetic with the population and order the seal would give
+        /// (an arithmetic exercise for the judges: Design-Select is not drawn from that population).
+        #[arg(long)]
+        sealed_draw_arithmetic: bool,
     },
     /// D22 calibration, once per arm: the grid from design splits, then
     /// CALIBRATION_SHOTS Eval-Certify shots and the fixed-sequence test there.
@@ -770,13 +774,22 @@ fn selective_inputs(common: &Common, c: &Cohort, arm: &str) -> Result<(Cohort, V
     Ok((c.decision(k), readings(&sources, c, &base)?, a.name))
 }
 
-fn selective_probe(common: &Common, arm: &str, report: &Path) -> Result<Value> {
+fn selective_probe(common: &Common, arm: &str, report: &Path, sealed_draw_arithmetic: bool) -> Result<Value> {
     use autosense_pipeline::selective_tier::{alpha, calibrate, design_grid};
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
     let (cb, cands, name) = selective_inputs(common, &c, arm)?;
     let grid = design_grid(&cb, &cands)?;
-    let (mut cal, cert) = calibrate(&cb, &cands, &grid, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect), alpha())?;
+    let draw = if sealed_draw_arithmetic {
+        let mut d = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
+        // Design-Select may hold more functions than the unseen splits; the exercise needs N >= n.
+        let n = cb.rows(Split::DesignSelect).iter().map(|i| cb.group[*i]).collect::<std::collections::BTreeSet<_>>().len();
+        d.population = d.population.map(|p| p.max(n));
+        d
+    } else {
+        autosense_pipeline::selective_tier::Draw::design()
+    };
+    let (mut cal, cert) = calibrate(&cb, &cands, &grid, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect), alpha(), draw)?;
     std::fs::write(report.with_extension("rows.jsonl"), cal["rows_jsonl"].as_str().unwrap_or_default()).map_err(io)?;
     cal.as_object_mut().map(|o| o.remove("rows_jsonl"));
     let gate = autosense::train_gate::train_gate_selective(true, cands.len(), cert);
@@ -811,7 +824,10 @@ fn selective_calibrate(common: &Common, arm: &str, report: &Path) -> Result<Valu
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
     let (cb, cands, _) = selective_inputs(common, &c, arm)?;
     let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
-    let (mut cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha())?;
+    // The calibration functions are a without-replacement draw from the functions the design-fitted predictor
+    // never saw (Eval-Certify and Sealed-Final), read in an order fixed by the seal seed (predeclaration v4, section 4).
+    let draw = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
+    let (mut cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha(), draw)?;
     let rows_file = cal["rows_jsonl"].as_str().unwrap_or_default().to_owned();
     cal.as_object_mut().map(|o| o.remove("rows_jsonl"));
     std::fs::write(report.with_extension("rows.jsonl"), &rows_file).map_err(io)?;
@@ -1057,7 +1073,7 @@ fn main() -> ExitCode {
         Cmd::DescribeInputs { common } => describe_inputs(&common),
         Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),
         Cmd::DryRunArms { common, arms, accept_error_ceiling, report, selective } => dry_run_arms(&common, &arms, accept_error_ceiling, &report, &selective),
-        Cmd::SelectiveProbe { common, arm, report } => selective_probe(&common, &arm, &report),
+        Cmd::SelectiveProbe { common, arm, report, sealed_draw_arithmetic } => selective_probe(&common, &arm, &report, sealed_draw_arithmetic),
         Cmd::SelectiveCalibrate { common, arm, report } => selective_calibrate(&common, &arm, &report),
         Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use, no_runtime_gate, selective } => {
             open_sealed_test(&common, &arms, arm1_cmd.as_deref(), accept_error_ceiling, &out, confirm_single_use, no_runtime_gate, &selective)

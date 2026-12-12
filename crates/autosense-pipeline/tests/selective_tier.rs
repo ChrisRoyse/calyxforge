@@ -8,7 +8,7 @@ use autosense::split::{Split, assign};
 use autosense_assay::mat::Mat;
 use autosense_pipeline::candidates::Source;
 use autosense_pipeline::cohort::{Atom, Cohort};
-use autosense_pipeline::selective_tier::{calibrate, design_grid, evaluate};
+use autosense_pipeline::selective_tier::{Draw, calibrate, design_grid, evaluate};
 use autosense_pipeline::sleep::Cand;
 use rand::Rng;
 use rand::SeedableRng;
@@ -42,6 +42,12 @@ fn world(seed: u64, functions: usize, clear: f64, labels_informative: bool) -> (
     (c, vec![Cand { source: src, reading: Mat::from_rows(&rows) }])
 }
 
+/// The draw as the sealed calibration makes it: Eval-Certify functions out of Eval-Certify + Sealed-Final.
+fn draw(c: &Cohort, order_seed: u64) -> Draw {
+    let unseen: std::collections::BTreeSet<usize> = c.rows(Split::EvalCertify).into_iter().chain(c.rows(Split::SealedFinal)).map(|i| c.group[i]).collect();
+    Draw { population: Some(unseen.len()), order_seed }
+}
+
 fn train(c: &Cohort) -> Vec<usize> {
     [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| c.rows(*s)).collect()
 }
@@ -50,7 +56,7 @@ fn train(c: &Cohort) -> Vec<usize> {
 fn a_reading_decisive_on_most_functions_is_certified_there_and_holds_on_fresh_rows() {
     let (c, k) = world(5, 2600, 0.6, true);
     let grid = design_grid(&c, &k).unwrap();
-    let (report, cert) = calibrate(&c, &k, &grid, train(&c), c.rows(Split::EvalCertify), calibration_alpha()).unwrap();
+    let (report, cert) = calibrate(&c, &k, &grid, train(&c), c.rows(Split::EvalCertify), calibration_alpha(), draw(&c, 0x5EA1)).unwrap();
     let cert = cert.unwrap_or_else(|| panic!("nothing certified: {report}"));
     assert!(cert.coverage >= MIN_COVERAGE && cert.coverage <= 0.75, "{cert:?}");
     let (v, answers) = evaluate(&c, &k, &cert, train(&c), c.rows(Split::SealedFinal)).unwrap();
@@ -66,7 +72,7 @@ fn a_reading_decisive_on_most_functions_is_certified_there_and_holds_on_fresh_ro
 fn labels_that_carry_nothing_certify_nothing() {
     let (c, k) = world(6, 2600, 0.6, false);
     let grid = design_grid(&c, &k).unwrap();
-    let (report, cert) = calibrate(&c, &k, &grid, train(&c), c.rows(Split::EvalCertify), calibration_alpha()).unwrap();
+    let (report, cert) = calibrate(&c, &k, &grid, train(&c), c.rows(Split::EvalCertify), calibration_alpha(), draw(&c, 0x5EA2)).unwrap();
     assert!(cert.is_none(), "{report}");
 }
 

@@ -46,34 +46,59 @@ pub fn permutation(n: usize, seed: u64) -> Vec<usize> {
     p
 }
 
-/// p-value for H0: E[u] >= mu0, with every u in [0, 1] and the u independent.
-/// Capital `prod (1 + lambda_i (mu0 - u_i))` with predictable bets is a
-/// nonnegative supermartingale under H0; by Ville's inequality
-/// `1 / max capital` is a valid p-value.
-pub fn betting_pvalue(u: &[f64], mu0: f64, alpha: f64, seed: u64) -> Result<f64> {
-    if !(mu0 > 0.0 && mu0 < 1.0) || !(alpha > 0.0 && alpha < 1.0) {
-        return Err(Refusal::new(Code::ErrValidation, "mu0 and alpha must lie in (0, 1)", "pass a level and a null mean inside (0, 1)"));
+/// p-value for H0: mean(u) >= mu0, every u in [0, 1].
+///
+/// `population = None`: the u are independent draws (a superpopulation null).
+/// `population = Some(N)`: the u are a sequential draw WITHOUT replacement from a finite population of N
+/// values, and H0 is about that population's mean (Waudby-Smith & Ramdas 2020, "Confidence sequences for
+/// sampling without replacement"). Before the t-th value, the null mean of what remains is
+/// mu_t = (N mu0 - S_{t-1}) / (N - t + 1); a bet lambda_t >= 0 on "below mu_t" gives the factor
+/// 1 + lambda_t (mu_t - u_t), whose conditional expectation is <= 1 under H0. Here dependence between
+/// population members is irrelevant: the only randomness used is which members are drawn and in what order.
+/// Either way the capital is a nonnegative supermartingale under H0 and, by Ville's inequality,
+/// `1 / max capital` is a valid p-value. The order is `permutation(n, seed)`; for the finite-population
+/// reading it must be a uniformly random order, so `seed` must not be fixed in advance of the draw
+/// (the pipeline derives it from the drand seal seed).
+pub fn betting_pvalue(u: &[f64], mu0: f64, population: Option<usize>, seed: u64) -> Result<f64> {
+    if !(mu0 > 0.0 && mu0 < 1.0) {
+        return Err(Refusal::new(Code::ErrValidation, "mu0 must lie in (0, 1)", "pass a null mean inside (0, 1)"));
     }
     if u.iter().any(|x| !x.is_finite() || *x < 0.0 || *x > 1.0) {
         return Err(Refusal::new(Code::ErrValidation, "every value must lie in [0, 1]", "rescale the statistic before testing"));
     }
+    if let Some(n) = population {
+        if n < u.len() {
+            return Err(Refusal::new(Code::ErrValidation, format!("population of {n} is smaller than the {} values drawn from it", u.len()), "count the population the sample was drawn from"));
+        }
+    }
     // aGRAPA (Waudby-Smith & Ramdas 2023, sec. B.3): the growth-rate-adaptive bet
-    // (mu0 - m) / (s2 + (mu0 - m)^2) from the values already seen, clipped to [0, 0.9 / (1 - mu0)]
+    // (mu_t - m) / (s2 + (mu_t - m)^2) from the values already seen, clipped to [0, 0.9 / (1 - mu_t)]
     // so the capital stays positive whatever the next value is.
-    let lam_max = 0.9 / (1.0 - mu0);
-    let (mut cap, mut best, mut m, mut s2) = (1.0f64, 1.0f64, mu0, 0.01f64);
+    let (mut cap, mut best, mut m, mut s2, mut sum) = (1.0f64, 1.0f64, mu0, 0.01f64, 0.0f64);
     for (i, k) in permutation(u.len(), seed).into_iter().enumerate() {
         let x = u[k];
+        let mu_t = match population {
+            None => mu0,
+            Some(n) => (n as f64 * mu0 - sum) / (n - i) as f64,
+        };
+        if mu_t > 1.0 {
+            // What remains would have to average above the largest possible value: H0 is false.
+            return Ok(0.0);
+        }
         // The bet uses only values already seen (m and s2 before this one).
-        let d = mu0 - m;
-        let lam = (d / (s2 + d * d)).clamp(0.0, lam_max);
-        cap *= 1.0 + lam * (mu0 - x);
+        let lam = if mu_t <= 0.0 {
+            0.0
+        } else {
+            let d = mu_t - m;
+            (d / (s2 + d * d)).clamp(0.0, 0.9 / (1.0 - mu_t).max(1e-9))
+        };
+        cap *= 1.0 + lam * (mu_t - x);
         best = best.max(cap);
+        sum += x;
         let t = (i + 2) as f64;
         m += (x - m) / t;
         s2 = (s2 + ((x - m) * (x - m) - s2) / t).max(1e-6);
     }
-    let _ = alpha;
     Ok((1.0 / best).min(1.0))
 }
 
@@ -91,13 +116,14 @@ pub struct GroupShare {
 /// p-value for "row-weighted risk among served >= r", i.e. E[wrong_served - r served] >= 0 over
 /// independent functions. With M = MAX_ROWS_PER_FUNCTION, `(wrong - r served + r M) / ((1 + r) M)`
 /// lies in [0, 1] and has mean at least `r / (1 + r)` under the null.
-pub fn served_risk_pvalue(groups: &[GroupShare], r: f64, alpha: f64, seed: u64) -> Result<f64> {
+/// `population`: see `betting_pvalue` (Some(N) = the functions are a draw without replacement from N functions).
+pub fn served_risk_pvalue(groups: &[GroupShare], r: f64, population: Option<usize>, seed: u64) -> Result<f64> {
     let m = MAX_ROWS_PER_FUNCTION;
     if groups.iter().any(|g| g.served > m || g.wrong_served > g.served || g.wrong_served < 0.0) {
         return Err(Refusal::new(Code::ErrValidation, format!("a function has more than {m} served rows, or more wrong than served"), "count rows per function"));
     }
     let u: Vec<f64> = groups.iter().map(|g| ((g.wrong_served - r * g.served + r * m) / ((1.0 + r) * m)).clamp(0.0, 1.0)).collect();
-    betting_pvalue(&u, r / (1.0 + r), alpha, seed)
+    betting_pvalue(&u, r / (1.0 + r), population, seed)
 }
 
 fn ln_choose(n: u64, k: u64) -> f64 {
@@ -199,7 +225,7 @@ mod tests {
                     GroupShare { wrong_served: if bad { served } else { 0.0 }, served }
                 })
                 .collect();
-            if served_risk_pvalue(&groups, r, alpha, t).unwrap() <= alpha {
+            if served_risk_pvalue(&groups, r, None, t).unwrap() <= alpha {
                 rejected += 1;
             }
         }
@@ -228,7 +254,7 @@ mod tests {
                     GroupShare { wrong_served: w, served: s }
                 })
                 .collect();
-            if served_risk_pvalue(&groups, r, alpha, t).unwrap() <= alpha {
+            if served_risk_pvalue(&groups, r, None, t).unwrap() <= alpha {
                 rejected += 1;
             }
         }
@@ -273,7 +299,86 @@ mod tests {
                 GroupShare { wrong_served: if draw() < 0.01 { served } else { 0.0 }, served }
             })
             .collect();
-        let p = served_risk_pvalue(&groups, 0.05, 0.01, 1).unwrap();
+        let p = served_risk_pvalue(&groups, 0.05, None, 1).unwrap();
         assert!(p < 0.01, "p = {p}");
+    }
+
+    /// A finite population whose row-weighted risk among served is exactly r, with all bad functions in
+    /// two of forty "packages": strong dependence between members. A random half drawn without
+    /// replacement, read in a random order, and tested against that population rejects at most alpha
+    /// of the time. Package dependence does not matter: the randomness is the draw.
+    fn clustered_population() -> Vec<GroupShare> {
+        // 1200 functions, 8 served rows each; 60 bad ones (every served row wrong): sum(w - r s) = 60*7.6 - 1140*0.4 = 0.
+        (0..1200).map(|g| GroupShare { wrong_served: if g < 60 { 8.0 } else { 0.0 }, served: 8.0 }).collect()
+    }
+
+    fn half(pop: &[GroupShare], draw: &mut impl FnMut() -> f64) -> Vec<GroupShare> {
+        pop.iter().filter(|_| draw() < 0.5).copied().collect()
+    }
+
+    #[test]
+    fn without_replacement_test_holds_its_level_on_a_clustered_finite_population() {
+        let (r, alpha, trials) = (0.05, 0.05, 400);
+        let pop = clustered_population();
+        let mut draw = rng(31);
+        let mut rejected = 0;
+        for t in 0..trials {
+            let sample = half(&pop, &mut draw);
+            if served_risk_pvalue(&sample, r, Some(pop.len()), 1000 + t).unwrap() <= alpha {
+                rejected += 1;
+            }
+        }
+        assert!((rejected as f64) <= alpha * trials as f64 + 3.0 * (alpha * trials as f64).sqrt(), "rejected {rejected} of {trials}");
+    }
+
+    /// The same draws read in an order that is not random (every bad function last) reject far more
+    /// often than alpha: the random order is what the finite-population test stands on.
+    #[test]
+    fn without_replacement_test_breaks_when_the_order_is_not_random() {
+        let (r, alpha, trials) = (0.05, 0.05, 100);
+        let pop = clustered_population();
+        let mut draw = rng(32);
+        let mut rejected = 0;
+        for _ in 0..trials {
+            let mut sample = half(&pop, &mut draw);
+            sample.sort_by(|a, b| a.wrong_served.total_cmp(&b.wrong_served));
+            // The identity order: permutation with this seed is not used; read as sorted.
+            let u: Vec<f64> = sample.iter().map(|g| (g.wrong_served - r * g.served + r * 8.0) / ((1.0 + r) * 8.0)).collect();
+            if sorted_order_pvalue(&u, r / (1.0 + r), pop.len()) <= alpha {
+                rejected += 1;
+            }
+        }
+        assert!(rejected as f64 > 2.0 * alpha * trials as f64, "rejected only {rejected} of {trials}");
+    }
+
+    /// `betting_pvalue` with the values read in the given order (test helper: inverts the permutation).
+    fn sorted_order_pvalue(u: &[f64], mu0: f64, n: usize) -> f64 {
+        let perm = permutation(u.len(), 7);
+        let mut placed = vec![0.0; u.len()];
+        for (i, k) in perm.iter().enumerate() {
+            placed[*k] = u[i];
+        }
+        betting_pvalue(&placed, mu0, Some(n), 7).unwrap()
+    }
+
+    /// Against a clear alternative the finite-population test is at least as strong as the independent one.
+    #[test]
+    fn without_replacement_test_has_power_and_is_not_weaker() {
+        let mut draw = rng(33);
+        let pop: Vec<GroupShare> = (0..1200)
+            .map(|_| {
+                let served = (0..8).filter(|_| draw() < 0.55).count() as f64;
+                GroupShare { wrong_served: if draw() < 0.01 { served } else { 0.0 }, served }
+            })
+            .collect();
+        let sample = half(&pop, &mut draw);
+        let wor = served_risk_pvalue(&sample, 0.05, Some(pop.len()), 5).unwrap();
+        let iid = served_risk_pvalue(&sample, 0.05, None, 5).unwrap();
+        assert!(wor < 0.01 && wor <= iid, "without replacement {wor}, independent {iid}");
+    }
+
+    #[test]
+    fn a_population_smaller_than_the_sample_is_refused() {
+        assert!(betting_pvalue(&[0.1, 0.2, 0.3], 0.05, Some(2), 1).is_err());
     }
 }

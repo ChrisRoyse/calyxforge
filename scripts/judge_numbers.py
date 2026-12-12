@@ -34,26 +34,80 @@ def rows(path):
 
 
 def per_function(rs, lam):
-    by = collections.defaultdict(lambda: [0.0, 0.0])
+    """[wrong served, served] per function, functions in the pipeline's order (first appearance in the rows)."""
+    by, order = {}, []
     for r in rs:
-        c = max(r["p"], 1 - r["p"])
-        if c >= lam:
-            by[r["group"]][1] += 1
-            by[r["group"]][0] += float((r["p"] >= 0.5) != (r["y_bin"] == 1))
-    groups = sorted({r["group"] for r in rs})
-    return [by[g] if g in by else [0.0, 0.0] for g in groups]
+        g = r["group"]
+        if g not in by:
+            by[g] = [0.0, 0.0]
+            order.append(g)
+        if max(r["p"], 1 - r["p"]) >= lam:
+            by[g][1] += 1
+            by[g][0] += float((r["p"] >= 0.5) != (r["y_bin"] == 1))
+    return [by[g] for g in order]
 
 
-def judge_p(betting_mart, lambda_aKelly, rs, lam, seed):
-    wf = per_function(rs, lam)
-    u = np.array([(w - R * s + R * M_ROWS) / ((1 + R) * M_ROWS) for w, s in wf])
+def statistic(wf):
+    return np.array([(w - R * s + R * M_ROWS) / ((1 + R) * M_ROWS) for w, s in wf])
+
+
+MASK = (1 << 64) - 1
+
+
+def splitmix_permutation(n, seed):
+    """The pipeline's reading order (autosense::selective::permutation), re-implemented."""
+    s = seed & MASK
+
+    def nxt():
+        nonlocal s
+        s = (s + 0x9E3779B97F4A7C15) & MASK
+        z = s
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK
+        return z ^ (z >> 31)
+    p = list(range(n))
+    for i in range(n - 1, 0, -1):
+        j = nxt() % (i + 1)
+        p[i], p[j] = p[j], p[i]
+    return p
+
+
+def agrapa_p(u, mu0, population, seed):
+    """The pipeline's p-value recomputed from the paper's definitions (aGRAPA, without replacement when
+    population is given), written separately from the Rust; it must give the same number."""
+    cap = best = 1.0
+    m, s2, total = mu0, 0.01, 0.0
+    for i, k in enumerate(splitmix_permutation(len(u), seed)):
+        x = float(u[k])
+        mu_t = mu0 if population is None else (population * mu0 - total) / (population - i)
+        if mu_t > 1.0:
+            return 0.0
+        if mu_t <= 0.0:
+            lam = 0.0
+        else:
+            d = mu_t - m
+            lam = min(max(d / (s2 + d * d), 0.0), 0.9 / max(1.0 - mu_t, 1e-9))
+        cap *= 1.0 + lam * (mu_t - x)
+        best = max(best, cap)
+        total += x
+        t = i + 2.0
+        m += (x - m) / t
+        s2 = max(s2 + ((x - m) ** 2 - s2) / t, 1e-6)
+    return min(1.0, 1.0 / best)
+
+
+def judge_p(betting_mart, lambda_aKelly, rs, lam, seed, population):
+    u = statistic(per_function(rs, lam))
     u = u[np.random.default_rng(seed).permutation(len(u))]
     m = R / (1 + R)
-    # confseq's negative capital process multiplies by 1 - lambda (x - m): it wants bets that are positive for
+    # confseq's negative capital process multiplies by 1 - lambda (x - m_t): it wants bets that are positive for
     # "the mean is below m". lambda_aKelly is signed the other way (positive when the running mean is above m),
     # so it is negated; and clipped at 0, because the null is composite (mean >= m) and a bet on "above" is
     # not a valid test of it. (Passing aKelly unnegated, as a first version of this judge did, bets the wrong way.)
-    mart = betting_mart(u, m, theta=0.0, lambdas_fn_negative=lambda x, mm: np.maximum(0.0, -lambda_aKelly(x, mm)), trunc_scale=0.9)
+    # N: confseq's own without-replacement form (m_t = (N m - S_{t-1}) / (N - t + 1)), as in the pipeline.
+    mart = betting_mart(u, m, theta=0.0, N=population,
+                        lambdas_fn_negative=lambda x, mm: np.maximum(0.0, -lambda_aKelly(x, mm, N=population)), trunc_scale=0.9)
+    mart = np.nan_to_num(np.asarray(mart, dtype=float), nan=0.0, posinf=1e300)
     return float(min(1.0, 1.0 / np.max(np.maximum(mart, 1e-300))))
 
 
@@ -91,14 +145,22 @@ def main():
     alpha = c["alpha"]
     check("calibration rows: one row per reported row", len(crows) == c["rows"], {"file": len(crows), "reported": c["rows"]})
     check("no function has more than 8 rows", max(collections.Counter(r["group"] for r in crows).values()) <= M_ROWS, None)
+    population = c.get("population_functions")
+    order_seed = c.get("order_seed", 0xD22)
+    nfun = len({r["group"] for r in crows})
+    check("calibration functions counted as reported", nfun == c["functions"], [nfun, c["functions"]])
+    if population is not None:
+        check("population at least the calibration functions", population >= nfun, [population, nfun])
     decided = []
     for t in c["tested_in_order"]:
         lam = t["threshold"]
         served = [r for r in crows if max(r["p"], 1 - r["p"]) >= lam]
         wrong = sum((r["p"] >= 0.5) != (r["y_bin"] == 1) for r in served)
         check(f"threshold {lam:.6f}: served and wrong counts", len(served) == t["served"] and wrong == t["wrong_served"], {"served": [len(served), t["served"]], "wrong": [wrong, t["wrong_served"]]})
-        pj = judge_p(betting_mart, lambda_aKelly, crows, lam, 0xD22)
-        decided.append({"threshold": lam, "pipeline_p": t["p_value"], "confseq_p": pj, "pipeline_rejects": t["p_value"] <= alpha, "confseq_rejects": pj <= alpha})
+        pj = judge_p(betting_mart, lambda_aKelly, crows, lam, order_seed ^ 0xC0F5E9, population)
+        pr = agrapa_p(statistic(per_function(crows, lam)), R / (1 + R), population, order_seed)
+        check(f"threshold {lam:.6f}: the pipeline's p-value, recomputed", abs(pr - t["p_value"]) <= 1e-9 * max(1.0, pr), [pr, t["p_value"]])
+        decided.append({"threshold": lam, "pipeline_p": t["p_value"], "recomputed_p": pr, "confseq_p": pj, "pipeline_rejects": t["p_value"] <= alpha, "confseq_rejects": pj <= alpha})
     # The pipeline's certificate must be what its own p-values give under the fixed-sequence rule.
     own = None
     for t in c["tested_in_order"]:
@@ -122,7 +184,7 @@ def main():
     # "not confirmed" (predeclaration v4 section 1), not counted as the pipeline's arithmetic disagreeing.
     second = {"confseq_last_rejected": decided[last]["threshold"] if last is not None else None, "pipeline_certified": cert and cert["threshold"],
               "confirms": cert is None or any(d["threshold"] == cert["threshold"] and d["confseq_rejects"] for d in decided)}
-    out = {"judge": "J4 (numpy, scipy, confseq by the betting test's authors); script by the builder", "alpha": alpha, "sequence": decided, "second_test": second}
+    out = {"judge": "J4 (numpy, scipy, confseq by the betting test's authors); script by the builder", "alpha": alpha, "population_functions": population, "order_seed": order_seed, "sequence": decided, "second_test": second}
     if a.sealed_rows:
         srows = rows(a.sealed_rows)
         v = json.load(open(a.sealed_verdict))

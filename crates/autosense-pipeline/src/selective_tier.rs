@@ -27,8 +27,36 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Seed of the order the betting test reads functions in; fixed before any label is read.
+/// Seed of the order the betting test reads functions in on design data (the probe), where no seal seed applies.
 pub const BET_SEED: u64 = 0xD22;
+
+/// How the calibration's functions were drawn, for the betting test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Draw {
+    /// Some(N): the calibration functions are a draw without replacement from N functions (Eval-Certify and
+    /// Sealed-Final together: the functions the design-fitted predictor never saw), and the certificate is
+    /// about that finite population. None: treated as independent draws.
+    pub population: Option<usize>,
+    /// Seed of the reading order. For the finite-population test it must be random and fixed by the seal.
+    pub order_seed: u64,
+}
+
+impl Draw {
+    /// The calibration's draw on a sealed dataset: population from the seal manifest, order from the seal seed.
+    pub fn sealed(manifest: &autosense::split::SealManifest) -> Result<Self> {
+        let n = |s: Split| manifest.splits.get(s.as_str()).map(|x| x.n_groups as usize).ok_or_else(|| Refusal::new(Code::ErrValidation, format!("seal has no {} split", s.as_str()), "re-seal the dataset"));
+        let population = n(Split::EvalCertify)? + n(Split::SealedFinal)?;
+        let d = <sha2::Sha256 as sha2::Digest>::digest(format!("autosense.d22.order\x1f{}", manifest.seed).as_bytes());
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&d[..8]);
+        Ok(Self { population: Some(population), order_seed: u64::from_be_bytes(b) })
+    }
+
+    /// Design data (the probe): independent draws, the fixed seed.
+    pub fn design() -> Self {
+        Self { population: None, order_seed: BET_SEED }
+    }
+}
 /// Seed of the one-row-per-function draw behind the exact binomial figure reported beside it.
 pub const PICK_SEED: u64 = 0xD22_0001;
 
@@ -107,13 +135,19 @@ pub fn rows_jsonl(cb: &Cohort, eval: &[usize], p: &[f64]) -> String {
 }
 
 /// Step 2: test the sequence on `eval` rows with the predictor fitted on `train` rows.
-pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, eval: Vec<usize>, alpha: f64) -> Result<(Value, Option<SelectiveCertificate>)> {
+pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, eval: Vec<usize>, alpha: f64, draw: Draw) -> Result<(Value, Option<SelectiveCertificate>)> {
     let seq: Vec<f64> = grid["sequence"].as_array().ok_or_else(|| Refusal::new(Code::ErrValidation, "grid has no sequence", "run the design grid first"))?.iter().filter_map(Value::as_f64).collect();
     if seq.is_empty() {
         return Err(Refusal::new(Code::ErrValidation, "empty threshold sequence", "run the design grid first"));
     }
     let y: Vec<usize> = eval.iter().map(|i| cb.y[*i]).collect();
     let groups: Vec<usize> = eval.iter().map(|i| cb.group[*i]).collect();
+    let functions = groups.iter().collect::<std::collections::BTreeSet<_>>().len();
+    if let Some(n) = draw.population {
+        if n < functions {
+            return Err(Refusal::new(Code::ErrValidation, format!("{functions} calibration functions but a population of {n}"), "take the population from this dataset's seal"));
+        }
+    }
     let (p, unconverged) = binary_scores(cb, cands, train, eval.clone())?;
     let (conf, wrong) = conf_and_wrong(&p, &y);
     let row_file = rows_jsonl(cb, &eval, &p);
@@ -121,7 +155,7 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
     let mut pv = Vec::new();
     for lambda in &seq {
         let sh = shares(&conf, &wrong, &groups, *lambda);
-        let pval = served_risk_pvalue(&sh, SERVED_RISK, alpha, BET_SEED)?;
+        let pval = served_risk_pvalue(&sh, SERVED_RISK, draw.population, draw.order_seed)?;
         let served = conf.iter().filter(|c| **c >= *lambda).count();
         let errs = (0..conf.len()).filter(|i| conf[*i] >= *lambda && wrong[*i]).count();
         pv.push(pval);
@@ -129,7 +163,7 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
             "risk_served": errs as f64 / served.max(1) as f64, "p_value": pval, "one_row_per_function": one_per_function(&conf, &wrong, &groups, *lambda, alpha) }));
     }
     let cert = fixed_sequence(&pv, alpha).map(|j| SelectiveCertificate { threshold: seq[j], coverage: rows[j]["coverage"].as_f64().unwrap_or(0.0), p_value: pv[j], alpha });
-    Ok((json!({ "risk_ceiling": SERVED_RISK, "alpha": alpha, "rows": conf.len(), "functions": shares(&conf, &wrong, &groups, 0.0).len(), "unconverged_fits": unconverged,
+    Ok((json!({ "risk_ceiling": SERVED_RISK, "alpha": alpha, "rows": conf.len(), "functions": functions, "population_functions": draw.population, "order_seed": draw.order_seed, "unconverged_fits": unconverged,
         "tested_in_order": rows, "certified": cert, "min_coverage": MIN_COVERAGE, "rows_jsonl": row_file }), cert))
 }
 
