@@ -49,7 +49,11 @@ def judge_p(betting_mart, lambda_aKelly, rs, lam, seed):
     u = np.array([(w - R * s + R * M_ROWS) / ((1 + R) * M_ROWS) for w, s in wf])
     u = u[np.random.default_rng(seed).permutation(len(u))]
     m = R / (1 + R)
-    mart = betting_mart(u, m, theta=0.0, lambdas_fn_negative=lambda x, mm: lambda_aKelly(x, mm), trunc_scale=0.9)
+    # confseq's negative capital process multiplies by 1 - lambda (x - m): it wants bets that are positive for
+    # "the mean is below m". lambda_aKelly is signed the other way (positive when the running mean is above m),
+    # so it is negated; and clipped at 0, because the null is composite (mean >= m) and a bet on "above" is
+    # not a valid test of it. (Passing aKelly unnegated, as a first version of this judge did, bets the wrong way.)
+    mart = betting_mart(u, m, theta=0.0, lambdas_fn_negative=lambda x, mm: np.maximum(0.0, -lambda_aKelly(x, mm)), trunc_scale=0.9)
     return float(min(1.0, 1.0 / np.max(np.maximum(mart, 1e-300))))
 
 
@@ -95,6 +99,18 @@ def main():
         check(f"threshold {lam:.6f}: served and wrong counts", len(served) == t["served"] and wrong == t["wrong_served"], {"served": [len(served), t["served"]], "wrong": [wrong, t["wrong_served"]]})
         pj = judge_p(betting_mart, lambda_aKelly, crows, lam, 0xD22)
         decided.append({"threshold": lam, "pipeline_p": t["p_value"], "confseq_p": pj, "pipeline_rejects": t["p_value"] <= alpha, "confseq_rejects": pj <= alpha})
+    # The pipeline's certificate must be what its own p-values give under the fixed-sequence rule.
+    own = None
+    for t in c["tested_in_order"]:
+        if t["p_value"] > alpha:
+            break
+        own = t["threshold"]
+    cert0 = c.get("certified")
+    check("the certified threshold is the fixed-sequence result of the reported p-values", (own is None and cert0 is None) or (own is not None and cert0 is not None and own == cert0["threshold"]),
+          {"from_p_values": own, "reported": cert0 and cert0["threshold"]})
+    if cert0 is not None:
+        cov0 = sum(max(r["p"], 1 - r["p"]) >= cert0["threshold"] for r in crows) / len(crows)
+        check("the certified coverage is the share of rows served at that threshold", abs(cov0 - cert0["coverage"]) < 1e-9, [cov0, cert0["coverage"]])
     # The fixed sequence, decided by confseq's test.
     last = None
     for j, d in enumerate(decided):
