@@ -24,5 +24,5 @@ run $G 's|c.p_value <= c.alpha)|c.p_value <= 1.0)|' -p autosense --lib train_gat
 run $G 's|    if admitted_senses < MIN_SENSES {|    if admitted_senses < 1 {|' -p autosense --lib train_gate
 P=(-p autosense-pipeline --test selective_tier)
 run $T 's|    coverage >= MIN_COVERAGE \&\& risk.upper <= SERVED_RISK|    coverage >= MIN_COVERAGE \&\& risk.mean <= SERVED_RISK|' "${P[@]}"
-run $T 's#(conf\[\*i\] >= cert.threshold).then(#true.then(#' "${P[@]}"
+run $T 's#(conf\[i\] >= cert.threshold).then(#true.then(#' "${P[@]}"
 run $T 's|let cert = fixed_sequence(&pv, alpha)|let cert = fixed_sequence(\&pv, 1.0)|' "${P[@]}"
