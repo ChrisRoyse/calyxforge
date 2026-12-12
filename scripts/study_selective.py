@@ -24,18 +24,22 @@ COVERAGES = [round(0.20 + 0.05 * j, 2) for j in range(16)]  # 0.20 .. 0.95, stri
 
 
 def wsr_pvalue(u, mu0, seed=0):
-    """p-value for H0: E[u] >= mu0, u in [0, 1]; predictable plug-in bets, Ville's inequality."""
+    """p-value for H0: E[u] >= mu0, u in [0, 1]; aGRAPA bets from past values only, Ville's inequality."""
     u = np.asarray(u, float)[np.random.default_rng(seed).permutation(len(u))]
-    cap, best, m, s2 = 1.0, 1.0, 0.5, 0.25
-    lam_max = 0.75 / (1.0 - mu0)
-    for i, x in enumerate(u, 1):
-        lam = min(lam_max, math.sqrt(2.0 * math.log(1.0 / ALPHA) / (len(u) * s2)))
+    cap, best, m, s2 = 1.0, 1.0, mu0, 0.01
+    lam_max = 0.9 / (1.0 - mu0)
+    for i, x in enumerate(u):
+        d = mu0 - m
+        lam = min(max(d / (s2 + d * d), 0.0), lam_max)
         cap *= 1.0 + lam * (mu0 - x)
         best = max(best, cap)
-        m += (x - m) / (i + 1)
-        s2 += ((x - m) ** 2 - s2) / (i + 1)
-        s2 = max(s2, 1e-4)
+        t = i + 2
+        m += (x - m) / t
+        s2 = max(s2 + ((x - m) ** 2 - s2) / t, 1e-6)
     return min(1.0, 1.0 / best)
+
+
+M = 10.0  # rows per function at most
 
 
 def wsr_for(conf, wrong, groups, lam):
@@ -43,8 +47,8 @@ def wsr_for(conf, wrong, groups, lam):
     us = []
     for g in np.unique(groups):
         k = groups == g
-        x, y = (served[k] & wrong[k]).mean(), served[k].mean()
-        us.append((x - R * y + R) / (1 + R))
+        w, s = float((served[k] & wrong[k]).sum()), float(served[k].sum())
+        us.append((w - R * s + R * M) / ((1 + R) * M))
     return wsr_pvalue(us, R / (1 + R))
 
 

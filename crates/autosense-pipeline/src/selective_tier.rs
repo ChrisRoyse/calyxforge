@@ -58,7 +58,7 @@ fn shares(conf: &[f64], wrong: &[bool], groups: &[usize], lambda: f64) -> Vec<Gr
         e.1 += f64::from(u8::from(s));
         e.2 += 1.0;
     }
-    by.values().map(|(w, s, n)| GroupShare { wrong_served: w / n, served: s / n }).collect()
+    by.values().map(|(w, s, _)| GroupShare { wrong_served: *w, served: *s }).collect()
 }
 
 /// One seeded row per function, then the exact binomial tail and Clopper-Pearson bound on the served ones.

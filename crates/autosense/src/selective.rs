@@ -57,34 +57,45 @@ pub fn betting_pvalue(u: &[f64], mu0: f64, alpha: f64, seed: u64) -> Result<f64>
     if u.iter().any(|x| !x.is_finite() || *x < 0.0 || *x > 1.0) {
         return Err(Refusal::new(Code::ErrValidation, "every value must lie in [0, 1]", "rescale the statistic before testing"));
     }
-    let n = u.len().max(1) as f64;
-    let lam_max = 0.75 / (1.0 - mu0);
-    let (mut cap, mut best, mut m, mut s2) = (1.0f64, 1.0f64, 0.5f64, 0.25f64);
+    // aGRAPA (Waudby-Smith & Ramdas 2023, sec. B.3): the growth-rate-adaptive bet
+    // (mu0 - m) / (s2 + (mu0 - m)^2) from the values already seen, clipped to [0, 0.9 / (1 - mu0)]
+    // so the capital stays positive whatever the next value is.
+    let lam_max = 0.9 / (1.0 - mu0);
+    let (mut cap, mut best, mut m, mut s2) = (1.0f64, 1.0f64, mu0, 0.01f64);
     for (i, k) in permutation(u.len(), seed).into_iter().enumerate() {
         let x = u[k];
         // The bet uses only values already seen (m and s2 before this one).
-        let lam = lam_max.min((2.0 * (1.0 / alpha).ln() / (n * s2)).sqrt());
+        let d = mu0 - m;
+        let lam = (d / (s2 + d * d)).clamp(0.0, lam_max);
         cap *= 1.0 + lam * (mu0 - x);
         best = best.max(cap);
         let t = (i + 2) as f64;
         m += (x - m) / t;
-        s2 = (s2 + ((x - m) * (x - m) - s2) / t).max(1e-4);
+        s2 = (s2 + ((x - m) * (x - m) - s2) / t).max(1e-6);
     }
+    let _ = alpha;
     Ok((1.0 / best).min(1.0))
 }
 
-/// Per function: share of its rows served and wrong, share served.
+/// A function has at most this many rows (the cohort builder keeps at most 10 mutants per function).
+pub const MAX_ROWS_PER_FUNCTION: f64 = 10.0;
+
+/// Per function: how many of its rows were served and wrong, how many served.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroupShare {
     pub wrong_served: f64,
     pub served: f64,
 }
 
-/// p-value for "risk among served >= r" over functions: the statistic
-/// `(wrong_served - r * served + r) / (1 + r)` lies in [0, 1] and has mean
-/// at least `r / (1 + r)` under the null.
+/// p-value for "row-weighted risk among served >= r", i.e. E[wrong_served - r served] >= 0 over
+/// independent functions. With M = MAX_ROWS_PER_FUNCTION, `(wrong - r served + r M) / ((1 + r) M)`
+/// lies in [0, 1] and has mean at least `r / (1 + r)` under the null.
 pub fn served_risk_pvalue(groups: &[GroupShare], r: f64, alpha: f64, seed: u64) -> Result<f64> {
-    let u: Vec<f64> = groups.iter().map(|g| ((g.wrong_served - r * g.served + r) / (1.0 + r)).clamp(0.0, 1.0)).collect();
+    let m = MAX_ROWS_PER_FUNCTION;
+    if groups.iter().any(|g| g.served > m || g.wrong_served > g.served || g.wrong_served < 0.0) {
+        return Err(Refusal::new(Code::ErrValidation, format!("a function has more than {m} served rows, or more wrong than served"), "count rows per function"));
+    }
+    let u: Vec<f64> = groups.iter().map(|g| ((g.wrong_served - r * g.served + r * m) / ((1.0 + r) * m)).clamp(0.0, 1.0)).collect();
     betting_pvalue(&u, r / (1.0 + r), alpha, seed)
 }
 
@@ -183,8 +194,37 @@ mod tests {
             let groups: Vec<GroupShare> = (0..500)
                 .map(|_| {
                     let bad = draw() < r;
-                    let served = (0..6).filter(|_| draw() < 0.6).count() as f64 / 6.0;
+                    let served = (0..6).filter(|_| draw() < 0.6).count() as f64;
                     GroupShare { wrong_served: if bad { served } else { 0.0 }, served }
+                })
+                .collect();
+            if served_risk_pvalue(&groups, r, alpha, t).unwrap() <= alpha {
+                rejected += 1;
+            }
+        }
+        assert!((rejected as f64) <= alpha * trials as f64 + 3.0 * (alpha * trials as f64).sqrt(), "rejected {rejected} of {trials}");
+    }
+
+    /// A second null: every served row wrong independently with probability r, functions of uneven size.
+    #[test]
+    fn betting_test_holds_its_level_under_row_level_nulls() {
+        let (r, alpha, trials) = (0.05, 0.05, 400);
+        let mut rejected = 0;
+        let mut draw = rng(21);
+        for t in 0..trials {
+            let groups: Vec<GroupShare> = (0..500)
+                .map(|_| {
+                    let n = 1 + (draw() * 10.0) as usize;
+                    let (mut s, mut w) = (0.0, 0.0);
+                    for _ in 0..n {
+                        if draw() < 0.5 {
+                            s += 1.0;
+                            if draw() < r {
+                                w += 1.0;
+                            }
+                        }
+                    }
+                    GroupShare { wrong_served: w, served: s }
                 })
                 .collect();
             if served_risk_pvalue(&groups, r, alpha, t).unwrap() <= alpha {
@@ -228,10 +268,11 @@ mod tests {
         let mut draw = rng(13);
         let groups: Vec<GroupShare> = (0..500)
             .map(|_| {
-                let served = (0..6).filter(|_| draw() < 0.55).count() as f64 / 6.0;
+                let served = (0..8).filter(|_| draw() < 0.55).count() as f64;
                 GroupShare { wrong_served: if draw() < 0.01 { served } else { 0.0 }, served }
             })
             .collect();
-        assert!(served_risk_pvalue(&groups, 0.05, 0.01, 1).unwrap() < 0.01);
+        let p = served_risk_pvalue(&groups, 0.05, 0.01, 1).unwrap();
+        assert!(p < 0.01, "p = {p}");
     }
 }
