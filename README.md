@@ -38,9 +38,11 @@ That command refuses to score a seal that is still closed. See #3 and #9.
 - **Not met:** no arm carries enough certified information to pass the
   training gate. The best arm certifies 1.56 of 3.31 bits on Sealed-Final, a
   deficit of 1.75 bits, so **nothing is trained or served**. This refusal is the result.
-- **Kernel fraction at 0.95 recall** (the baseline is 0.904): Arm 3a 0.968,
-  which rises and **fails**; Arm 3b 0.830, which falls and passes; Arm 3a
-  without replay 0.905, which fails.
+- **Kernel fraction at 0.95 recall**, kernel-first routing (the predeclared
+  criterion; the baseline is 0.668): Arm 3a 0.734, which rises and **fails**;
+  Arm 3b 0.223, which falls and passes; Arm 3a without replay 0.749, which
+  fails. The kernel-only figures give the same verdicts (baseline 0.904;
+  0.968, 0.830, 0.905).
 - **Replay:** the three replay-derived senses account for about 0.6
   certified bits (Arm 3a with replay 1.38 vs 0.77 without, on Eval-Certify).
 - **Ward guard:** refused on every arm. On Arm 3a, one required slot
