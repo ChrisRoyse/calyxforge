@@ -80,6 +80,9 @@ enum Cmd {
         knn: usize,
         #[arg(long, default_value_t = 10)]
         top_k: usize,
+        /// `concatenated` (the v1-v3 stand-in) or `rank-fused` (per-instrument rankings fused by reciprocal rank).
+        #[arg(long, default_value = "concatenated")]
+        graph: String,
         #[arg(long)]
         report: PathBuf,
     },
@@ -962,12 +965,15 @@ fn baseline_verdict(common: &Common, proposals: &Path, report_path: &Path) -> Re
 }
 
 #[cfg(not(feature = "kernel"))]
-fn measure_kernel(_: &Common, _: &Path, _: f64, _: usize, _: usize, _: &Path) -> Result<Value> {
+fn measure_kernel(_: &Common, _: &Path, _: f64, _: usize, _: usize, _: &str, _: &Path) -> Result<Value> {
     Err(Refusal::new(Code::ErrValidation, "this binary was built without the kernel feature", "build with --features kernel"))
 }
 
 #[cfg(feature = "kernel")]
-fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, top_k: usize, report_path: &Path) -> Result<Value> {
+fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, top_k: usize, graph: &str, report_path: &Path) -> Result<Value> {
+    if graph != "concatenated" && graph != "rank-fused" {
+        return Err(Refusal::new(Code::ErrValidation, format!("unknown graph '{graph}'"), "use concatenated or rank-fused"));
+    }
     if recall_gate < autosense::contract::KERNEL_RECALL_GATE {
         return Err(Refusal::new(Code::ErrValidation, format!("recall gate {recall_gate} is below the contract's {}", autosense::contract::KERNEL_RECALL_GATE), "the gate is a constant"));
     }
@@ -993,7 +999,14 @@ fn measure_kernel(common: &Common, panel: &Path, recall_gate: f64, knn: usize, t
     // Every design row is a refinement query, searched against the other lineage groups.
     let design_queries: Vec<usize> = (0..corpus.len()).collect();
     let queries = rows(&[Split::EvalCertify]);
-    let report = autosense_kernel::measure(&corpus, &group, &design_queries, &queries, knn, top_k, recall_gate).map_err(|e| Refusal::new(Code::ErrValidation, e, "inspect the panel readings"))?;
+    let mut blocks = Vec::new();
+    let mut at = 0usize;
+    for k in &cands {
+        blocks.push((at, k.reading.cols));
+        at += k.reading.cols;
+    }
+    let report = autosense_kernel::measure_with(&corpus, &group, &design_queries, &queries, knn, top_k, recall_gate, (graph == "rank-fused").then_some(blocks.as_slice()))
+        .map_err(|e| Refusal::new(Code::ErrValidation, e, "inspect the panel readings"))?;
     let body = json!({ "status": "kernel", "dataset": common.dataset, "panel": sources.iter().map(Source::name).collect::<Vec<_>>(), "panel_sha256": sources.iter().map(Source::sha256).collect::<Vec<_>>(), "kernel": report });
     std::fs::write(report_path, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
     Ledger::new(&store).append(EntryKind::Note, "measure-kernel", body.clone())?;
@@ -1011,7 +1024,7 @@ fn main() -> ExitCode {
         Cmd::ProposeWake { common, arm, budget, out, split } => propose_wake(&common, &arm, budget, &out, &split),
         Cmd::Probe { common, proposal } => probe(&common, &proposal),
         Cmd::BaselineVerdict { common, proposals, report } => baseline_verdict(&common, &proposals, &report),
-        Cmd::MeasureKernel { common, panel, recall_gate, knn, top_k, report } => measure_kernel(&common, &panel, recall_gate, knn, top_k, &report),
+        Cmd::MeasureKernel { common, panel, recall_gate, knn, top_k, graph, report } => measure_kernel(&common, &panel, recall_gate, knn, top_k, &graph, &report),
         Cmd::MineCollisions { common, panel, split, keep, out } => mine_collisions(&common, &panel, &split, keep, &out),
         Cmd::DescribeInputs { common } => describe_inputs(&common),
         Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),

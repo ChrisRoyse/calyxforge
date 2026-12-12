@@ -39,9 +39,15 @@
 //!   `n_cx_beam`) and are not tuned here.
 //!
 //! The association graph links each design row to its `knn` nearest design
-//! rows by cosine of the concatenated panel reading. That is a stand-in for
-//! the Loom graph, which needs Loom slot structures this project does not
-//! build; it is stated as a stand-in in every report.
+//! rows. Two constructions, named in every report:
+//!
+//! * `concatenated`: by cosine of the concatenated panel reading (each
+//!   instrument scaled to unit norm). A stand-in for the Loom graph.
+//! * `rank-fused`: each instrument ranks the other rows by its own cosine, and
+//!   the ranks are fused (reciprocal-rank fusion, constant 60): a row's
+//!   neighbours are those many instruments place near it, so one instrument
+//!   whose readings are nearly unique per function cannot decide the graph
+//!   alone. Closer to the Loom multi-instrument graph; still not Loom.
 
 use calyx_core::CxId;
 use calyx_lodestar::recall_test::{InMemoryAnnIndex, InMemoryCorpus, RecallQuery, RecallTestParams, kernel_recall_test};
@@ -172,7 +178,41 @@ pub fn support_of(i: usize, vecs: &[Vec<f32>], group: &[usize], key: &[String], 
 /// `corpus` and `queries` are `(atom id, reading)` with one width; `group` is
 /// the lineage group of each corpus row. `design_queries` are indices into
 /// `corpus`.
+/// Reciprocal-rank-fusion constant.
+pub const RRF_K: f32 = 60.0;
+
+/// Per row, its `knn` neighbours by reciprocal-rank fusion of each block's cosine ranking (top `4 knn` per block).
+/// `blocks` are `(start, len)` slices of the concatenated vector, each already at unit norm per row.
+pub fn rank_fused_neighbours(vecs: &[Vec<f32>], blocks: &[(usize, usize)], knn: usize) -> Vec<Vec<(usize, f32)>> {
+    let depth = (4 * knn).max(knn + 1);
+    let max_score = blocks.len().max(1) as f32 / (RRF_K + 1.0);
+    (0..vecs.len())
+        .into_par_iter()
+        .map(|i| {
+            let mut fused: BTreeMap<usize, f32> = BTreeMap::new();
+            for &(a, n) in blocks {
+                let qi = &vecs[i][a..a + n];
+                let mut s: Vec<(usize, f32)> = (0..vecs.len()).filter(|j| *j != i).map(|j| (j, dot(qi, &vecs[j][a..a + n]))).collect();
+                s.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+                for (r, (j, _)) in s.iter().take(depth).enumerate() {
+                    *fused.entry(*j).or_default() += 1.0 / (RRF_K + 1.0 + r as f32);
+                }
+            }
+            let mut v: Vec<(usize, f32)> = fused.into_iter().map(|(j, f)| (j, f / max_score)).collect();
+            v.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+            v.truncate(knn);
+            v
+        })
+        .collect()
+}
+
 pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &[usize], queries: &[(String, Vec<f32>)], knn: usize, top_k: usize, recall_gate: f64) -> Result<KernelReport, String> {
+    measure_with(corpus, group, design_queries, queries, knn, top_k, recall_gate, None)
+}
+
+/// As `measure`; with `blocks`, the association graph is rank-fused over those instrument blocks.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_with(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &[usize], queries: &[(String, Vec<f32>)], knn: usize, top_k: usize, recall_gate: f64, blocks: Option<&[(usize, usize)]>) -> Result<KernelReport, String> {
     if group.len() != corpus.len() {
         return Err(format!("{} lineage groups for {} corpus rows", group.len(), corpus.len()));
     }
@@ -182,15 +222,19 @@ pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &
     let qvecs: Vec<Vec<f32>> = queries.iter().map(|(_, v)| unit(v)).collect();
 
     // k-nearest-neighbour association graph over the design corpus.
-    let neighbours: Vec<Vec<(usize, f32)>> = (0..vecs.len())
-        .into_par_iter()
-        .map(|i| {
-            let mut s: Vec<(usize, f32)> = (0..vecs.len()).filter(|j| *j != i).map(|j| (j, dot(&vecs[i], &vecs[j]))).collect();
-            s.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            s.truncate(knn);
-            s
-        })
-        .collect();
+    let neighbours: Vec<Vec<(usize, f32)>> = match blocks {
+        // Rank fusion over the raw (per-block unit) vectors, before the whole-vector rescaling.
+        Some(b) => rank_fused_neighbours(&corpus.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), b, knn),
+        None => (0..vecs.len())
+            .into_par_iter()
+            .map(|i| {
+                let mut s: Vec<(usize, f32)> = (0..vecs.len()).filter(|j| *j != i).map(|j| (j, dot(&vecs[i], &vecs[j]))).collect();
+                s.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                s.truncate(knn);
+                s
+            })
+            .collect(),
+    };
     let mut b = AssocGraph::builder();
     for id in &ids {
         b.add_node(*id, 1.0).map_err(err)?;
@@ -295,7 +339,7 @@ pub fn measure(corpus: &[(String, Vec<f32>)], group: &[usize], design_queries: &
         top_k,
         recall_gate,
         graph_edges: graph.edge_count(),
-        graph: "k-nearest-neighbour graph of concatenated panel readings (stand-in for the Loom association graph)".into(),
+        graph: if blocks.is_some() { "rank-fused: per-instrument cosine rankings fused by reciprocal rank (closer to the Loom multi-instrument graph; not Loom)".into() } else { "k-nearest-neighbour graph of concatenated panel readings (stand-in for the Loom association graph)".into() },
         routed_fraction_at_gate: points.iter().filter(|p| p.routed_recall >= recall_gate).map(|p| p.fraction).min_by(f64::total_cmp),
         routed_scanned_at_gate: points.iter().filter(|p| p.routed_recall >= recall_gate).min_by(|a, b| a.fraction.total_cmp(&b.fraction)).map(|p| p.routed_scanned_fraction),
         kernel_probe: KERNEL_PROBE,
