@@ -82,43 +82,68 @@ def stage_trace(args):
         if args.fork_replay:
             f["patches"].append({"id": m["id"], "replacement": m["patch"]["replacement"]})
     os.makedirs(args.out, exist_ok=True)
-    def one(pkg):
-        dest = os.path.join(args.out, f"{pkg}.summary.json")
-        if os.path.exists(dest):
-            return pkg, "kept"
+    def run(pkg, fork):
+        """One package's suite under the tracer, with or without fork replay: (None, record, untraced list, tests left out), or (why not, ...)."""
         # Tests that pass untraced but fail under the tracer (too slow, or they watch reference counts) are left
         # untraced: at most UNTRACED_MAX of the suite, decided from the unpatched suite alone. The list is written
         # once and reused, so a second run of this stage traces exactly the same tests. A test that times out under the
         # tracer leaves with its whole parametrized family (the node id up to "[", which pytest's --deselect matches as a
         # prefix): its siblings are the same code on other parameters and as slow. The list may grow over up to three
         # runs. A run is accepted only if every test it selected passed and the tests it left out number at most the cap.
+        # (Tests can be left out with an empty list: --deselect matches by prefix, so deselecting a test that fails on
+        # the untouched code also removes any passing test whose id begins with its id. They count toward the same cap.)
         known = os.path.join(args.untraced_from or args.out, f"{pkg}.untraced.json")
         untraced = json.load(open(known)) if os.path.exists(known) else None
         given = untraced is not None
         allowed = max(1, int(UNTRACED_MAX * base[pkg]["passed"]))
+        functions = [f if fork else dict(f, patches=[]) for f in sorted(per_pkg[pkg].values(), key=lambda f: f["group"])]
         for attempt in (0, 1, 2):
-            req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "ignore": base[pkg]["ignore"], "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
+            req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "ignore": base[pkg]["ignore"], "functions": functions}
             try:
                 p = sandbox(args.image, ["python", "/tools/trace_runner.py"], json.dumps(req), timeout=7200)
             except subprocess.TimeoutExpired:
-                return pkg, "container timeout"
+                return "container timeout", None, None, None
             r = last_json(p.stdout)
             if r is None or "functions" not in r:
-                return pkg, "no record: " + ((r or {}).get("error", "") + " " + (r or {}).get("tail", "") + p.stderr[-300:])[:600]
+                return "no record: " + ((r or {}).get("error", "") + " " + (r or {}).get("tail", "") + p.stderr[-300:])[:600], None, None, None
             left_out = base[pkg]["passed"] - r["counts"]["passed"]
             clean = r["exit"] == 0 and not r["failures"] and not r["collect_errors"]
-            if clean and 0 <= left_out <= allowed and (untraced or left_out == 0):
-                break
+            if clean and 0 <= left_out <= allowed:
+                return None, r, untraced or [], left_out
             failing = sorted(f[0].split("[")[0] + "[" if f[1] == "Timeout" and "[" in f[0] else f[0] for f in r["failures"])
             grown = sorted(set(untraced or []) | set(failing))
             if attempt < 2 and not given and not r["collect_errors"] and failing and left_out - len(r["failures"]) <= allowed:
                 untraced = grown
                 continue
             # The traced suite must otherwise be the suite the oracle ran: same tests passing, none newly failing.
-            return pkg, (f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} of {base[pkg]['passed']}; left out {left_out} (cap {allowed}); failures {r['failures'][:3]}; "
-                         f"collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced entries so far {len(untraced or [])}; list {'given' if given else 'built here'}")
-        json.dump(untraced or [], open(os.path.join(args.out, f"{pkg}.untraced.json"), "w"))
-        r["untraced_tests"] = untraced or []
+            return (f"REFUSED: traced run exit {r['exit']} passed {r['counts']['passed']} of {base[pkg]['passed']}; left out {left_out} (cap {allowed}); failures {r['failures'][:3]}; "
+                    f"collect errors {r['collect_errors'][:3]}; attempt {attempt}; untraced entries so far {len(untraced or [])}; list {'given' if given else 'built here'}"), None, None, None
+
+    def one(pkg):
+        dest = os.path.join(args.out, f"{pkg}.summary.json")
+        if os.path.exists(dest):
+            return pkg, "kept"
+        # Fork replay re-runs a function in forked children, and what those children do to files on disk is real: a
+        # suite that writes files can fail under it. Such a package is traced without fork replay (its fork block
+        # then reads empty, as it does for any function whose arguments pickle). The rule is decided by the untouched
+        # suite alone. The determinism probe follows whatever the full run settled on for the package.
+        prior = os.path.join(args.untraced_from, f"{pkg}.summary.json") if args.untraced_from else None
+        if prior and os.path.exists(prior):
+            modes = [bool(json.load(open(prior)).get("fork_replay"))]
+        else:
+            modes = [True, False] if args.fork_replay else [False]
+        refused = []
+        for fork in modes:
+            why, r, untraced, left_out = run(pkg, fork)
+            if why is None:
+                break
+            refused.append(("with" if fork else "without") + " fork replay: " + why)
+        if why is not None:
+            return pkg, " | ".join(refused)
+        r["fork_replay"] = fork
+        r["fork_replay_refusal"] = refused[0] if refused else None
+        json.dump(untraced, open(os.path.join(args.out, f"{pkg}.untraced.json"), "w"))
+        r["untraced_tests"] = untraced
         r["untraced_test_count"] = left_out
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
         json.dump(r.pop("entries"), open(os.path.join(args.out, f"{pkg}.entries.json"), "w"))
@@ -126,7 +151,7 @@ def stage_trace(args):
         json.dump(r, open(dest + ".tmp", "w"))
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
-                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": r["untraced_test_count"]}
+                     "tests_with_entries": r["tests_with_entries"], "entry_failures": r["entry_failures"], "untraced_tests": r["untraced_test_count"], "fork_replay": fork}
     bad = []
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for pkg, status in pool.map(one, sorted(per_pkg)):
