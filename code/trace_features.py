@@ -11,6 +11,11 @@ test source. Each block is aimed at one factor of the label:
   entry_kind     what changed when the calls that reaching tests made into the package were replayed on the patched tree
   entry_breadth  on what share of those tests something changed, scaled to the site's reach
   test_set       which tests execute the patched statement (hashed bag)  -> identity
+  reveal         what the tests reaching the patched statement do with the values package code
+                 hands back to them in the UNPATCHED run (ruling D23): discarded, compared, checked
+                 later, stored, raised; and how many checks they run       -> pass/fail (RIPR "reveal")
+  reveal_x_entry the same, joined call by call with the entry replay: of the reaching tests whose entry
+                 call changed under the patch, how many checked that very value -> pass/fail, count
 """
 import hashlib
 import json
@@ -21,8 +26,10 @@ L = lambda n, s=7.0: math.log1p(max(0.0, n)) / s
 BUCKETS = lambda n: [float(n == 1), float(2 <= n <= 5), float(6 <= n <= 20), float(n >= 21)]
 KINDS = ["same", "diff", "assert", "type", "key", "other", "timeout", "newly_ok"]
 HASH_DIM = 32
-NAMES = ["fn_reach", "site_reach", "call_profile", "replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "test_set"]
-REPLAY = {"replay_kind", "replay_breadth", "entry_kind", "entry_breadth"}   # the blocks that run patched code (ruling D19, item 3)
+USES = ["discarded", "compared", "checked_later", "stored_used", "stored_unused", "raised", "other", "unwatched"]
+CHECKING = {"compared", "checked_later", "raised"}
+NAMES = ["fn_reach", "site_reach", "call_profile", "replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "test_set", "reveal", "reveal_x_entry"]
+REPLAY = {"replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "reveal_x_entry"}   # the blocks that run patched code (ruling D19, item 3)
 
 
 def load(trace_dir):
@@ -31,9 +38,11 @@ def load(trace_dir):
     for f in sorted(os.listdir(trace_dir)):
         if f.endswith(".summary.json"):  # (the .untraced.json lists beside them are read by make_trace only)
             s = json.load(open(os.path.join(trace_dir, f)))
+            rp = os.path.join(trace_dir, f[:-len(".summary.json")] + ".reveal.json")
+            rv = json.load(open(rp)) if os.path.exists(rp) else None
             for fn in s["functions"]:
                 for i, site in fn["sites"].items():
-                    atoms[i] = (fn, site, s["tests"], s["package"])
+                    atoms[i] = (fn, site, s["tests"], s["package"], rv)
     path = os.path.join(trace_dir, "replay.jsonl")
     if os.path.exists(path):
         for l in open(path):
@@ -48,7 +57,8 @@ def load(trace_dir):
 
 
 def blocks(entry, rep, ent=None):
-    fn, site, tests, pkg = entry
+    fn, site, tests, pkg, *more = entry
+    rv = more[0] if more else None
     out = {}
     n_suite = len(tests)
     n_f = len(fn.get("tests", [])) if fn["found"] else 0
@@ -97,12 +107,51 @@ def blocks(entry, rep, ent=None):
             v[h % HASH_DIM] += 1.0 if (h >> 16) & 1 else -1.0
     norm = math.sqrt(sum(x * x for x in v))
     out["test_set"] = [x / norm if norm else 0.0 for x in v] + [float(norm == 0)]
+    out["reveal"], out["reveal_x_entry"] = reveal_blocks(rv, reach, n_s, ent)
     return out
+
+
+def reveal_blocks(rv, reach, n_s, ent):
+    """D23 readings. `rv` is the package's {"entry_use": {test: [code]}, "checks": {test: n}} from the unpatched trace."""
+    use = (rv or {}).get("entry_use", {})
+    checks = (rv or {}).get("checks", {})
+    per = {t: use.get(str(t), []) for t in reach}
+    with_use = [t for t in reach if per[t]]
+    calls = [c for t in with_use for c in per[t]]
+    share = lambda k: sum(1 for c in calls if c == k) / len(calls) if calls else 0.0
+    checking = [t for t in with_use if any(c in CHECKING for c in per[t])]
+    cshare = len(checking) / len(with_use) if with_use else 0.0
+    est = cshare * n_s
+    mean_checks = sum(checks.get(str(t), 0) for t in reach) / len(reach) if reach else 0.0
+    a = [float(rv is not None), float(bool(with_use)), len(with_use) / max(1, len(reach)), *[share(k) for k in USES], cshare, L(mean_checks, 4.0), L(est),
+         float(0 < est < 1.5), float(1.5 <= est < 5.5), float(5.5 <= est < 20.5), float(est >= 20.5)]
+    # Joined with the entry replay, call by call: a test's k-th capture is its k-th entry-use code.
+    seen, moved_checked, moved_unchecked, moved_raised_base, moved = {}, set(), set(), set(), set()
+    for c, t in zip((ent or {}).get("codes") or [], (ent or {}).get("cap_test") or []):
+        k = seen.get(t, 0)
+        seen[t] = k + 1
+        if t not in reach or c in ("same", "unusable"):
+            continue
+        u = (use.get(str(t)) or [])
+        code = u[k] if k < len(u) else "unwatched"
+        moved.add(t)
+        if code in ("compared", "checked_later"):
+            moved_checked.add(t)
+        elif code == "raised":
+            moved_raised_base.add(t)
+        else:
+            moved_unchecked.add(t)
+    m = len({t for t in seen if t in reach})
+    f = lambda s: len(s) / m if m else 0.0
+    est2 = f(moved_checked | moved_raised_base) * n_s
+    b = [float(m > 0), f(moved), f(moved_checked), f(moved_raised_base), f(moved_unchecked - moved_checked - moved_raised_base), float(bool(moved) and not (moved_checked or moved_raised_base)),
+         L(est2), float(0 < est2 < 1.5), float(1.5 <= est2 < 5.5), float(5.5 <= est2 < 20.5), float(est2 >= 20.5)]
+    return a, b
 
 
 def facts(entry, rep, ent=None):
     """The same measurements as plain named numbers: what a model-written feature function receives as `trace`."""
-    fn, site, tests, pkg = entry
+    fn, site, tests, pkg, *_ = entry
     ok = fn["found"] and site.get("found", False)
     reach = set(site["tests"]) if ok else set()
     codes = [c for c in ((rep or {}).get("codes") or []) if c != "unusable"]

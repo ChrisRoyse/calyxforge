@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--dataset", default="mejepa-code.v2")
     ap.add_argument("--only", nargs="*", default=None, help="keep these packages only")
     ap.add_argument("--exclude", nargs="*", default=[], help="drop these packages (held out for a rehearsal cohort)")
+    ap.add_argument("--max-per-function", type=int, default=0, help="keep at most this many rows per function (0: no cap)")
     args = ap.parse_args()
     valid = {a["id"] for a in map(json.loads, open(args.audits)) if a["oracle_valid"]}
     image = json.load(open(os.path.join(args.raw, "image.json")))
@@ -72,6 +73,15 @@ def main():
             fails = sorted(f[0] for f in first[m["id"]]["failures"])
             rows.append({"m": m, "arch": arch, "bucket": bucket, "item": m["group"] + "|" + (fails[0] if fails else "PASS" if arch == "pass" else "NO_TEST_REACHED")})
     rows.sort(key=lambda r: r["m"]["id"])
+    # At most MAX_PER_FUNCTION rows per function, the first by id: the D22 calibration needs a bound on rows per function fixed before any label is read.
+    kept, per = [], collections.Counter()
+    for r in rows:
+        if args.max_per_function and per[r["m"]["group"]] >= args.max_per_function:
+            continue
+        per[r["m"]["group"]] += 1
+        kept.append(r)
+    dropped_cap = len(rows) - len(kept)
+    rows = kept
     n = len(rows)
     name = lambda r: "pass" if r["arch"] == "pass" else f"{r['arch']}/{r['bucket']}"
     counts = collections.Counter(name(r) for r in rows)
@@ -107,7 +117,7 @@ def main():
         "dataset": args.dataset, "atoms": n, "groups": len(groups), "items": len({r["item"] for r in rows}), "packages": sorted({r["m"]["package"] for r in rows}),
         "image_id": image["image_id"], "classes": classes, "class_counts": {c: labels[c] for c in classes}, "y_diag_entropy_bits": round(h(labels), 4),
         "y_bin_positive_class": 0, "y_bin_pass_share": round(labels["pass"] / n, 4),
-        "y_bin_entropy_bits": round(h({"p": labels["pass"], "f": n - labels["pass"]}), 4), "raw_class_counts": dict(sorted(counts.items())), "min_share": MIN_SHARE, "packages_only": args.only, "packages_excluded": args.exclude,
+        "y_bin_entropy_bits": round(h({"p": labels["pass"], "f": n - labels["pass"]}), 4), "raw_class_counts": dict(sorted(counts.items())), "min_share": MIN_SHARE, "packages_only": args.only, "packages_excluded": args.exclude, "max_per_function": args.max_per_function, "dropped_by_function_cap": dropped_cap,
         "sha256": {f: sha(os.path.join(args.out, f)) for f in ("atoms.jsonl", "anchors.jsonl", "shadows.jsonl", "code_atoms.jsonl")},
     }
     json.dump(info, open(os.path.join(args.out, "manifest.json"), "w"), indent=1, sort_keys=True)

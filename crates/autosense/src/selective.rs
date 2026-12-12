@@ -77,8 +77,9 @@ pub fn betting_pvalue(u: &[f64], mu0: f64, alpha: f64, seed: u64) -> Result<f64>
     Ok((1.0 / best).min(1.0))
 }
 
-/// A function has at most this many rows (the cohort builder keeps at most 10 mutants per function).
-pub const MAX_ROWS_PER_FUNCTION: f64 = 10.0;
+/// A function has at most this many rows: the v4 cohort builder keeps at most 8 per function
+/// (`build_cohort.py --max-per-function 8`); the test refuses a function with more.
+pub const MAX_ROWS_PER_FUNCTION: f64 = 8.0;
 
 /// Per function: how many of its rows were served and wrong, how many served.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -214,7 +215,7 @@ mod tests {
         for t in 0..trials {
             let groups: Vec<GroupShare> = (0..500)
                 .map(|_| {
-                    let n = 1 + (draw() * 10.0) as usize;
+                    let n = 1 + (draw() * 8.0) as usize;
                     let (mut s, mut w) = (0.0, 0.0);
                     for _ in 0..n {
                         if draw() < 0.5 {
