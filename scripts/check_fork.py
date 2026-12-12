@@ -28,5 +28,28 @@ with tempfile.TemporaryDirectory() as tmp:
     forks = json.load(open(out))["forks"]
 got = {g: (v[0][1] if v else None) for g, v in forks.items()}
 bad = {g: (got.get(g), w) for g, w in WANT.items() if got.get(g) != w}
-print(json.dumps({"pytest_exit": p.returncode, "forks": got, "mismatched": bad}))
+# A test may replace the traced function with a Mock. Every attribute read on a Mock makes a new Mock, so a lookup that
+# follows attributes without a bound never ends and takes all the memory it is given (v4: the container was killed at 3 GB).
+# Known answer: the lookup returns None, inside a 1 GiB address-space limit and 20 seconds.
+MOCK = """
+import resource, sys, types
+from unittest import mock
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+import replay_probe as rp
+class K:
+    def f(self):
+        return 1
+with mock.patch.object(K, "f"):
+    m = types.SimpleNamespace(K=K)
+    print("mocked:", rp.raw_function(m, "K.f"))
+print("plain:", rp.raw_function(types.SimpleNamespace(K=K), "K.f").__qualname__)
+"""
+try:
+    q = subprocess.run([sys.executable, "-c", MOCK], env=dict(os.environ, PYTHONPATH=os.path.join(HERE, "..", "code")), capture_output=True, text=True, timeout=20)
+    mocked = q.stdout.split()
+except subprocess.TimeoutExpired:
+    mocked = ["timeout"]
+if mocked != ["mocked:", "None", "plain:", "K.f"]:
+    bad["mocked_function_lookup"] = (mocked or q.stderr[-200:], ["mocked:", "None", "plain:", "K.f"])
+print(json.dumps({"pytest_exit": p.returncode, "forks": got, "mocked_lookup": mocked, "mismatched": bad}))
 sys.exit(1 if bad or p.returncode != 0 else 0)
