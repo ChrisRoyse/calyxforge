@@ -137,7 +137,9 @@ def main():
                       "tail": tail if code not in (0, 1) else "", "tests": tests, "functions": functions,
                       "tests_with_entries": len(entries), "entry_failures": sum(tr["entry_failures"].values()),
                       "captures": {g: [[t, base64.b64encode(b).decode()] for t, b in v] for g, v in caps.items()},
-                      "entries": {str(tindex[t]): [[m, q, base64.b64encode(b).decode()] for m, q, b in v] for t, v in entries.items() if t in tindex}}))
+                      "entries": {str(tindex[t]): [[m, q, base64.b64encode(b).decode()] for m, q, b in v] for t, v in entries.items() if t in tindex},
+                      "entry_use": {str(tindex[t]): v for t, v in tr.get("entry_use", {}).items() if t in tindex},
+                      "checks": {str(tindex[t]): n for t, n in tr.get("checks", {}).items() if t in tindex}}))
 
 
 if __name__ == "__main__":

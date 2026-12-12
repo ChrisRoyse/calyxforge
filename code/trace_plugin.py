@@ -8,10 +8,25 @@ Records, for source files under TRACE_ROOT (the package, never its tests):
   - up to CAP pickled argument sets per target function, for later replay
   - up to ENTRY_PER_TEST pickled argument sets per test, taken where code
     outside the package (the test or a fixture) calls into the package
+  - for each captured entry call (ruling D23), what the calling test frame did
+    with the value it got back, read from the opcodes that frame executed next:
+      discarded      popped unused
+      compared       a comparison or an assert* call within a few opcodes
+      checked_later  stored, then loaded later and compared or asserted on
+      stored_used    stored and loaded later, never compared
+      stored_unused  stored and never loaded again
+      raised         the call raised instead of returning
+      other          used some other way (passed on, returned, attribute read)
+      unwatched      the caller was not test code
+    and, per test, how many comparisons and assert* calls its frames executed
+    after its first captured entry call.
 
-It reads no test source and no assertion. It runs on the base tree only.
+It reads no test source text and no expected value, and evaluates no
+assertion: opcode names and the names of local variables, as executed, are
+all it looks at. It runs on the base tree only.
 """
 import collections
+import dis
 import json
 import os
 import pickle
@@ -45,6 +60,14 @@ _caps = collections.defaultdict(list)                 # group -> [(test, blob)]
 _cap_seen = collections.defaultdict(set)
 _cap_fail = collections.Counter()
 _entries = collections.defaultdict(list)              # test -> [(file, qualname, blob)]
+_entry_use = collections.defaultdict(list)            # test -> [use code], aligned with _entries[test]
+_checks = collections.Counter()                       # test -> comparisons and assert* calls after its first captured entry
+_pending = {}                                          # id(package frame) -> (test, index, test frame)
+_watch = collections.defaultdict(list)                # id(test frame) -> [watch dicts]
+_raised = set()                                        # id(package frame) whose last event was an exception
+_ops = {}                                              # code object -> {offset: (opname, argval as str)}
+COMPARE = {"COMPARE_OP", "CONTAINS_OP", "IS_OP"}
+WINDOW = 4
 _entry_fail = collections.Counter()
 _group_of_code = {}
 
@@ -81,6 +104,123 @@ def _capture(frame, group, test):
         _busy[0] = False
 
 
+def _is_test_code(path):
+    return path.startswith(ROOT) and _fid(path) is None
+
+
+def _code_ops(co):
+    """Per code object: offset -> (opname, argval), and line -> [(opname, argval)] in offset order."""
+    t = _ops.get(co)
+    if t is None:
+        by_off, by_line, line = {}, collections.defaultdict(list), None
+        for i in dis.get_instructions(co):
+            if i.opname == "CACHE":
+                continue
+            if i.positions is not None and i.positions.lineno is not None:
+                line = i.positions.lineno
+            v = str(i.argval) if i.opname.startswith(("LOAD_", "STORE_")) else ""
+            by_off[i.offset] = (i.opname, v, line)
+            by_line[line].append((i.opname, v))
+        t = _ops[co] = (by_off, dict(by_line), sorted(by_off))
+    return t
+
+
+def _names(val):
+    return val.replace("(", " ").replace(")", " ").replace(",", " ").replace("'", " ").split()
+
+
+def _is_load(name):
+    return name.startswith("LOAD_FAST") or name in ("LOAD_NAME", "LOAD_DEREF", "LOAD_GLOBAL")
+
+
+def _is_store(name):
+    return name.startswith("STORE_FAST") or name in ("STORE_NAME", "STORE_DEREF", "STORE_GLOBAL")
+
+
+def _settle(w, code):
+    w["code"], w["state"] = code, "done"
+    _entry_use[w["test"]][w["idx"]] = code
+
+
+def _after_call(w, back):
+    """The opcodes that run straight after the call returns: up to WINDOW of them, same line."""
+    by_off, _, offs = _code_ops(back.f_code)
+    # While the callee runs, the caller's f_lasti points into the CALL instruction's inline caches.
+    at = max((o for o in offs if o <= back.f_lasti), default=None)
+    line = by_off[at][2] if at is not None else None
+    k = 0
+    for off in offs:
+        if off <= back.f_lasti:
+            continue
+        name, val, ln = by_off[off]
+        if ln != line or k >= WINDOW:
+            break
+        k += 1
+        if name == "POP_TOP" and k == 1:
+            return _settle(w, "discarded")
+        if name in COMPARE:
+            return _settle(w, "compared")
+        if _is_store(name) and k == 1:
+            w["code"], w["var"], w["state"] = "stored_unused", val, "track"
+            _entry_use[w["test"]][w["idx"]] = "stored_unused"
+            # The rest of the same line (pytest's rewritten assert stores the call's value, then compares it there).
+            rest = [by_off[o][:2] for o in offs if o > off and by_off[o][2] == line]
+            for j, (n, v) in enumerate(rest):
+                if _is_load(n) and val in _names(v):
+                    if any(m in COMPARE for m, _ in rest[j + 1:j + 1 + WINDOW]):
+                        return _settle(w, "compared")
+                    w["code"] = "stored_used"
+                    _entry_use[w["test"]][w["idx"]] = "stored_used"
+            return
+        if name.startswith(("CALL", "RETURN", "STORE_", "JUMP", "POP_JUMP")):
+            break
+    # Used some other way; an assert* call before the frame's next line still counts as a check.
+    w["code"], w["state"] = "other", "window"
+    _entry_use[w["test"]][w["idx"]] = "other"
+
+
+def _test_local(frame, event, arg):
+    if _busy[0]:
+        return _test_local
+    ws = _watch.get(id(frame))
+    if event == "line" and ws:
+        ops = _code_ops(frame.f_code)[1].get(frame.f_lineno, [])
+        _checks[ws[0]["test"]] += sum(1 for n, _ in ops if n in COMPARE)
+        for w in ws:
+            if w["state"] == "window":
+                w["state"] = "done"
+            elif w["state"] == "track":
+                w["k"] = 0
+                for j, (n, v) in enumerate(ops):
+                    if _is_load(n) and w["var"] in _names(v):
+                        if w["code"] == "stored_unused":
+                            w["code"] = "stored_used"
+                            _entry_use[w["test"]][w["idx"]] = "stored_used"
+                        w["k"] = 1
+                        if any(m in COMPARE for m, _ in ops[j + 1:j + 1 + WINDOW]):
+                            _settle(w, "checked_later")
+                            break
+                    elif _is_store(n) and v == w["var"] and w["k"] == 0:
+                        w["state"] = "done"
+                        break
+    elif event == "return":
+        _watch.pop(id(frame), None)
+    return _test_local
+
+
+def _assert_call(frame):
+    """An assert* (or fail*) method called from a watched test frame counts as a check of what that frame holds."""
+    back = frame.f_back
+    if back is None or id(back) not in _watch:
+        return
+    _checks[_watch[id(back)][0]["test"]] += 1
+    for w in _watch[id(back)]:
+        if w["state"] == "window":
+            _settle(w, "compared")
+        elif w["state"] == "track" and w["k"] > 0:
+            _settle(w, "checked_later")
+
+
 def _entry(frame, path, test):
     """A call into the package from outside it: where a test hands the package its inputs."""
     got = _entries[test]
@@ -96,10 +236,28 @@ def _entry(frame, path, test):
             _entry_fail[test] += 1
         elif item not in got:
             got.append(item)
+            _entry_use[test].append("unwatched")
+            back = frame.f_back
+            if back is not None and _is_test_code(back.f_code.co_filename):
+                _pending[id(frame)] = (test, len(got) - 1, back)
     except (Exception, RecursionError):
         _entry_fail[test] += 1
     finally:
         _busy[0] = False
+
+
+def _returned(frame):
+    """A captured entry call returns (or raises) into its test frame: classify what runs next, keep watching that frame."""
+    test, idx, back = _pending.pop(id(frame))
+    if id(frame) in _raised:
+        _raised.discard(id(frame))
+        _entry_use[test][idx] = "raised"
+        return
+    w = {"test": test, "idx": idx, "state": "next", "code": None, "var": None, "k": 0}
+    _after_call(w, back)
+    if w["state"] != "done":
+        back.f_trace = _test_local
+        _watch[id(back)].append(w)
 
 
 def _local_for(fid, group):
@@ -110,8 +268,14 @@ def _local_for(fid, group):
             key = (fid, frame.f_lineno)
             _lines[_current[0]].add(key)
             _hits[key] += 1
-        elif event == "exception" and group is not None:
-            _exc[group][arg[0].__name__].add(_current[0])
+            _raised.discard(id(frame))
+        elif event == "exception":
+            if group is not None:
+                _exc[group][arg[0].__name__].add(_current[0])
+            if id(frame) in _pending:
+                _raised.add(id(frame))
+        elif event == "return" and id(frame) in _pending:
+            _returned(frame)
         return local
     return local
 
@@ -121,6 +285,8 @@ def _tracer(frame, event, arg):
         return None
     co = frame.f_code
     path = co.co_filename
+    if _watch and (co.co_name.startswith(("assert", "fail")) or co.co_name in ("approx",)):
+        _assert_call(frame)
     if not path.startswith(ROOT):
         return None
     fid = _fid(path)
@@ -176,6 +342,8 @@ def pytest_sessionfinish(session, exitstatus):
             "exceptions": {g: {k: sorted(v - {None}) for k, v in sorted(d.items())} for g, d in sorted(_exc.items())},
             "capture_failures": dict(sorted(_cap_fail.items())),
             "entry_failures": dict(sorted(_entry_fail.items())),
+            "entry_use": {t: _entry_use[t] for t in tests if t in _entry_use},
+            "checks": {t: _checks[t] for t in tests if _checks.get(t)},
         }, f)
     with open(OUT + ".captures", "wb") as f:
         pickle.dump({"functions": {g: v for g, v in sorted(_caps.items())}, "entries": {t: v for t, v in sorted(_entries.items())}}, f, protocol=4)

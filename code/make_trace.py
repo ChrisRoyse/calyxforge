@@ -120,6 +120,7 @@ def stage_trace(args):
         r["untraced_test_count"] = left_out
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
         json.dump(r.pop("entries"), open(os.path.join(args.out, f"{pkg}.entries.json"), "w"))
+        json.dump({"entry_use": r.pop("entry_use", {}), "checks": r.pop("checks", {})}, open(os.path.join(args.out, f"{pkg}.reveal.json"), "w"))
         json.dump(r, open(dest + ".tmp", "w"))
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
