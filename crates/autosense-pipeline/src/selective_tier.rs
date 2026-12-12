@@ -100,6 +100,12 @@ pub fn design_grid(cb: &Cohort, cands: &[Cand]) -> Result<Value> {
         "sequence": thresholds[start..].to_vec() }))
 }
 
+/// One row as the outside judges re-read it: id, function, Y_bin, P(Y_bin = 1).
+pub fn rows_jsonl(cb: &Cohort, eval: &[usize], p: &[f64]) -> String {
+    eval.iter().zip(p).map(|(i, p)| json!({ "id": cb.atoms[*i].id, "group": cb.group_name.get(cb.group[*i]).cloned().unwrap_or_default(), "y_bin": cb.y[*i], "p": p }).to_string() + "
+").collect()
+}
+
 /// Step 2: test the sequence on `eval` rows with the predictor fitted on `train` rows.
 pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, eval: Vec<usize>, alpha: f64) -> Result<(Value, Option<SelectiveCertificate>)> {
     let seq: Vec<f64> = grid["sequence"].as_array().ok_or_else(|| Refusal::new(Code::ErrValidation, "grid has no sequence", "run the design grid first"))?.iter().filter_map(Value::as_f64).collect();
@@ -108,8 +114,9 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
     }
     let y: Vec<usize> = eval.iter().map(|i| cb.y[*i]).collect();
     let groups: Vec<usize> = eval.iter().map(|i| cb.group[*i]).collect();
-    let (p, unconverged) = binary_scores(cb, cands, train, eval)?;
+    let (p, unconverged) = binary_scores(cb, cands, train, eval.clone())?;
     let (conf, wrong) = conf_and_wrong(&p, &y);
+    let row_file = rows_jsonl(cb, &eval, &p);
     let mut rows = Vec::new();
     let mut pv = Vec::new();
     for lambda in &seq {
@@ -123,7 +130,7 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
     }
     let cert = fixed_sequence(&pv, alpha).map(|j| SelectiveCertificate { threshold: seq[j], coverage: rows[j]["coverage"].as_f64().unwrap_or(0.0), p_value: pv[j], alpha });
     Ok((json!({ "risk_ceiling": SERVED_RISK, "alpha": alpha, "rows": conf.len(), "functions": shares(&conf, &wrong, &groups, 0.0).len(), "unconverged_fits": unconverged,
-        "tested_in_order": rows, "certified": cert, "min_coverage": MIN_COVERAGE }), cert))
+        "tested_in_order": rows, "certified": cert, "min_coverage": MIN_COVERAGE, "rows_jsonl": row_file }), cert))
 }
 
 /// Step 3: the certified threshold on `eval` rows (Sealed-Final), the same predictor. Returns the report and,
@@ -131,8 +138,9 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
 pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train: Vec<usize>, eval: Vec<usize>) -> Result<(Value, Vec<Option<usize>>)> {
     let y: Vec<usize> = eval.iter().map(|i| cb.y[*i]).collect();
     let groups: Vec<usize> = eval.iter().map(|i| cb.group[*i]).collect();
-    let (p, unconverged) = binary_scores(cb, cands, train, eval)?;
+    let (p, unconverged) = binary_scores(cb, cands, train, eval.clone())?;
     let (conf, wrong) = conf_and_wrong(&p, &y);
+    let row_file = rows_jsonl(cb, &eval, &p);
     let served: Vec<usize> = (0..conf.len()).filter(|i| conf[*i] >= cert.threshold).collect();
     let answers: Vec<Option<usize>> = (0..conf.len()).map(|i| (conf[i] >= cert.threshold).then(|| usize::from(p[i] >= 0.5))).collect();
     let coverage = served.len() as f64 / conf.len().max(1) as f64;
@@ -151,7 +159,7 @@ pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train:
         "risk_served": risk, "one_row_per_function": one_per_function(&conf, &wrong, &groups, cert.threshold, risk.alpha),
         "served_region_bits": region, "unconverged_fits": unconverged,
         "refusal_for_unserved": { "code": "ERR_INSUFFICIENT_BITS", "message": format!("confidence below the certified threshold {:.6}; the panel is not certified sufficient for this query", cert.threshold) },
-        "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK } }), answers))
+        "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK }, "rows_jsonl": row_file }), answers))
 }
 
 /// The calibration level for D22.

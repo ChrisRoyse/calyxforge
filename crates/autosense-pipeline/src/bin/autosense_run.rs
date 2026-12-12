@@ -719,7 +719,7 @@ fn open_sealed_test(common: &Common, arms: &[String], arm1_cmd: Option<&str>, ac
         };
         attach_gates(&c, &common.dataset, &mut scored, &sealed, r.map(|r| (r, answers)));
     }
-    if let Err(e) = attach_selective(common, &ledger, &c, &mut scored, selective, &sealed) {
+    if let Err(e) = attach_selective(common, &ledger, &c, &mut scored, selective, &sealed, Some(out)) {
         failures.push(json!({ "arm": "selective", "refusal": e }));
     }
     let mut results: Vec<ArmResult> = scored.into_iter().map(|s| s.result).collect();
@@ -760,7 +760,9 @@ fn selective_probe(common: &Common, arm: &str, report: &Path) -> Result<Value> {
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
     let (cb, cands, name) = selective_inputs(common, &c, arm)?;
     let grid = design_grid(&cb, &cands)?;
-    let (cal, cert) = calibrate(&cb, &cands, &grid, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect), alpha())?;
+    let (mut cal, cert) = calibrate(&cb, &cands, &grid, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect), alpha())?;
+    std::fs::write(report.with_extension("rows.jsonl"), cal["rows_jsonl"].as_str().unwrap_or_default()).map_err(io)?;
+    cal.as_object_mut().map(|o| o.remove("rows_jsonl"));
     let gate = autosense::train_gate::train_gate_selective(true, cands.len(), cert);
     let body = json!({ "status": "selective-probe", "note": "design splits only: the 'calibration' here is on Design-Select, the split the grid was chosen on, so it is optimistic and certifies nothing",
         "dataset": common.dataset, "arm": name, "grid": grid, "calibration_on_design_select": cal, "gate_if_this_were_eval_certify": match gate { Ok(g) => json!(g), Err(r) => json!(r) } });
@@ -793,7 +795,11 @@ fn selective_calibrate(common: &Common, arm: &str, report: &Path) -> Result<Valu
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
     let (cb, cands, _) = selective_inputs(common, &c, arm)?;
     let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
-    let (cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha())?;
+    let (mut cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha())?;
+    let rows_file = cal["rows_jsonl"].as_str().unwrap_or_default().to_owned();
+    cal.as_object_mut().map(|o| o.remove("rows_jsonl"));
+    std::fs::write(report.with_extension("rows.jsonl"), &rows_file).map_err(io)?;
+    cal["rows_jsonl_sha256"] = json!(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(rows_file.as_bytes())));
     let gate = autosense::train_gate::train_gate_selective(true, cands.len(), cert);
     let gate_v = match &gate { Ok(g) => json!({ "status": "UNLOCKED_PARTIAL", "certificate": g }), Err(r) => json!({ "status": "refused", "refusal": r }) };
     ledger.append(EntryKind::EvalCertifyResult, &subject, json!({ "certificate": cert, "gate": gate_v, "panel": cands.iter().map(|k| k.source.sha256()).collect::<Vec<_>>() }))?;
@@ -815,7 +821,7 @@ fn selective_certificate(ledger: &Ledger, arm: &str) -> Result<std::result::Resu
 
 /// D22 on the sealed rows for each named arm: the ledger's certificate, the predictor
 /// fitted on the two design splits, and the Ward guard on served answers only.
-fn attach_selective(common: &Common, ledger: &Ledger, c: &Cohort, scored: &mut [autosense_pipeline::sealed_test::Scored], names: &[String], rows: &[usize]) -> Result<()> {
+fn attach_selective(common: &Common, ledger: &Ledger, c: &Cohort, scored: &mut [autosense_pipeline::sealed_test::Scored], names: &[String], rows: &[usize], out_dir: Option<&Path>) -> Result<()> {
     let Some(k) = autosense_pipeline::sealed_test::binary_positive_class(&common.data) else { return Ok(()) };
     let cb = c.decision(k);
     let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
@@ -827,6 +833,12 @@ fn attach_selective(common: &Common, ledger: &Ledger, c: &Cohort, scored: &mut [
                 Err(e) => json!({ "status": "refused", "refusal": e }),
                 Ok((mut v, answers)) => {
                     v["certificate"] = json!(cert);
+                    let rows_file = v["rows_jsonl"].as_str().unwrap_or_default().to_owned();
+                    v.as_object_mut().map(|o| o.remove("rows_jsonl"));
+                    v["rows_jsonl_sha256"] = json!(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(rows_file.as_bytes())));
+                    if let Some(dir) = out_dir {
+                        let _ = std::fs::write(dir.join(format!("selective_{name}_rows.jsonl")), &rows_file);
+                    }
                     #[cfg(feature = "ward")]
                     {
                         v["ward_on_served"] = match autosense_pipeline::ward_gate::WardGate::fit(&cb, &s.cands, &format!("{}#y_bin", common.dataset)) {
