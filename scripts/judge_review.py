@@ -30,14 +30,19 @@ def main():
     ap.add_argument("--doc", action="append", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--url", default="http://127.0.0.1:9931")
-    ap.add_argument("--max-tokens", type=int, default=24000)
+    ap.add_argument("--max-tokens", type=int, default=29000)
+    # Greedy decoding (temperature 0) sent the reasoning model into a loop that spent 24,000 tokens
+    # deliberating and never answered; these are Qwen's own recommended settings for thinking mode.
+    ap.add_argument("--temperature", type=float, default=0.6)
+    ap.add_argument("--presence-penalty", type=float, default=1.0)
     a = ap.parse_args()
     docs = []
     for d in a.doc:
         text = open(d, encoding="utf-8").read()
         docs.append({"path": d, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text})
     user = "\n\n".join(f"=== DOCUMENT {i + 1}: {d['path']} (sha256 {d['sha256']}) ===\n{d['text']}" for i, d in enumerate(docs))
-    req = {"messages": [{"role": "system", "content": BRIEF}, {"role": "user", "content": user}], "temperature": 0.0, "seed": 20261212, "max_tokens": a.max_tokens}
+    req = {"messages": [{"role": "system", "content": BRIEF}, {"role": "user", "content": user}], "temperature": a.temperature, "top_p": 0.95, "top_k": 20,
+           "presence_penalty": a.presence_penalty, "seed": 20261212, "max_tokens": a.max_tokens}
     t0 = time.time()
     body = json.dumps(req).encode()
     r = urllib.request.urlopen(urllib.request.Request(a.url + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}), timeout=3600).read()
