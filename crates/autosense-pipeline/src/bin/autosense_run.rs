@@ -857,11 +857,12 @@ fn attach_selective(common: &Common, ledger: &Ledger, c: &Cohort, scored: &mut [
     let Some(k) = autosense_pipeline::sealed_test::binary_positive_class(&common.data) else { return Ok(()) };
     let cb = c.decision(k);
     let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
+    let draw = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(ledger.store(), &common.dataset)?)?;
     for name in names {
         let Some(s) = scored.iter_mut().find(|s| &s.result.arm == name) else { continue };
         let v = match selective_certificate(ledger, name)? {
             Err(v) => v,
-            Ok(cert) => match autosense_pipeline::selective_tier::evaluate(&cb, &s.cands, &cert, train.clone(), rows.to_vec()) {
+            Ok(cert) => match autosense_pipeline::selective_tier::evaluate(&cb, &s.cands, &cert, train.clone(), rows.to_vec(), draw) {
                 Err(e) => json!({ "status": "refused", "refusal": e }),
                 Ok((mut v, answers)) => {
                     v["certificate"] = json!(cert);

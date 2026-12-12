@@ -30,6 +30,9 @@ use std::collections::BTreeMap;
 /// Seed of the order the betting test reads functions in on design data (the probe), where no seal seed applies.
 pub const BET_SEED: u64 = 0xD22;
 
+/// XORed into the seal-derived order seed for the sealed rows' reading order (a different order from the calibration's).
+pub const SEALED_ORDER: u64 = 0x5EA1_ED00_0000_0001;
+
 /// How the calibration's functions were drawn, for the betting test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Draw {
@@ -169,7 +172,7 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
 
 /// Step 3: the certified threshold on `eval` rows (Sealed-Final), the same predictor. Returns the report and,
 /// per row, the answer served (`None` = refused).
-pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train: Vec<usize>, eval: Vec<usize>) -> Result<(Value, Vec<Option<usize>>)> {
+pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train: Vec<usize>, eval: Vec<usize>, draw: Draw) -> Result<(Value, Vec<Option<usize>>)> {
     let y: Vec<usize> = eval.iter().map(|i| cb.y[*i]).collect();
     let groups: Vec<usize> = eval.iter().map(|i| cb.group[*i]).collect();
     let (p, unconverged) = binary_scores(cb, cands, train, eval.clone())?;
@@ -188,10 +191,17 @@ pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train:
     let ys: Vec<usize> = served.iter().map(|i| y[*i]).collect();
     let region = binary_readout(&post, 2, &ys, &g, 1).unwrap_or_else(|e| json!({ "refusal": e }));
     let verified = sealed_verified(coverage, &risk);
+    // Beside the contract's bootstrap (which has no finite-sample guarantee that far in the tail): the same
+    // without-replacement betting test as the calibration, on these rows, at the sealed level. Reported, not the criterion.
+    let sealed_alpha = risk.alpha;
+    let finite = served_risk_pvalue(&shares(&conf, &wrong, &groups, cert.threshold), SERVED_RISK, draw.population, draw.order_seed ^ SEALED_ORDER)
+        .map(|p| json!({ "test": "aGRAPA betting test without replacement over the unseen functions (as the calibration)", "p_value": p, "alpha": sealed_alpha,
+            "rejects": p <= sealed_alpha, "population_functions": draw.population }))
+        .unwrap_or_else(|e| json!({ "refusal": e }));
     let refused = conf.len() - served.len();
     Ok((json!({ "status": "evaluated", "threshold": cert.threshold, "rows": conf.len(), "served": served.len(), "refused": refused, "coverage": coverage,
         "risk_served": risk, "one_row_per_function": one_per_function(&conf, &wrong, &groups, cert.threshold, risk.alpha),
-        "served_region_bits": region, "unconverged_fits": unconverged,
+        "served_region_bits": region, "unconverged_fits": unconverged, "finite_sample_check": finite,
         "refusal_for_unserved": { "code": "ERR_INSUFFICIENT_BITS", "message": format!("confidence below the certified threshold {:.6}; the panel is not certified sufficient for this query", cert.threshold) },
         "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK }, "rows_jsonl": row_file }), answers))
 }

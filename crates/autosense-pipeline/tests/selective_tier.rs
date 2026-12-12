@@ -59,7 +59,8 @@ fn a_reading_decisive_on_most_functions_is_certified_there_and_holds_on_fresh_ro
     let (report, cert) = calibrate(&c, &k, &grid, train(&c), c.rows(Split::EvalCertify), calibration_alpha(), draw(&c, 0x5EA1)).unwrap();
     let cert = cert.unwrap_or_else(|| panic!("nothing certified: {report}"));
     assert!(cert.coverage >= MIN_COVERAGE && cert.coverage <= 0.75, "{cert:?}");
-    let (v, answers) = evaluate(&c, &k, &cert, train(&c), c.rows(Split::SealedFinal)).unwrap();
+    let (v, answers) = evaluate(&c, &k, &cert, train(&c), c.rows(Split::SealedFinal), draw(&c, 0x5EA1)).unwrap();
+    assert!(v["finite_sample_check"]["p_value"].as_f64().is_some(), "{v}");
     // The certificate's claim, on rows it never saw: risk among served at most SERVED_RISK.
     assert!(v["risk_served"]["mean"].as_f64().unwrap() <= SERVED_RISK, "{v}");
     // "verified" is the stricter sealed confirmation (upper bound at alpha 0.001), and says exactly that.

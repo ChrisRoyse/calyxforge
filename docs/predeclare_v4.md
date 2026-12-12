@@ -24,6 +24,11 @@ tier on the decision anchor Y_bin (pass / does not pass):
   functions of these 52 packages, not about new packages. A bootstrap resampling packages (52 clusters) is
   reported beside it, as the figure for a reader who wants new packages; it is not the criterion, and if its
   upper bound exceeds 0.05 the headline says so.
+  The percentile bootstrap is the contract's method for every sealed interval; at α = 0.001 it is an
+  approximation with no finite-sample guarantee that far in the tail. Reported beside it, not replacing it:
+  the calibration's own without-replacement betting test run on the sealed rows at α = 0.001 (reading order
+  from the seal seed XOR a fixed constant). It is valid in finite samples by the argument in §4. If it does
+  not reject while the bootstrap says "verified", the headline says so.
 * **Confirmed by J4** (§6): the claim "unlocked and verified" is stated without qualification only if
   confseq's adaptive-Kelly betting test also rejects at α = 0.01 at the certified threshold. If it does not, the
   report states "unlocked by the pipeline's test, not confirmed by a second test", because a second valid
@@ -143,7 +148,7 @@ label is set by J1's full run, which these senses never see.
   the without-replacement form over the population P with a seal-seeded order, in place of an argument that
   leaned on functions being independent.
 * On v3 design data (Design-Select as a stand-in for Eval-Certify, so optimistic): Arm 3a certifies 0.50
-  coverage, Arm 3b 0.40, Arm 3a plus the Y_bin reader 0.60.
+  coverage, Arm 3b 0.40, Arm 3a plus the Y_bin reader 0.60 (point values, one split, no interval).
 
 ## 4b. A control corrected before v4 data (Route 5, item 2)
 
@@ -197,7 +202,7 @@ one-in-a-million change through on a small p; made relative.)
 
 Measured on v3 design data and reported here so the forecasts can be read against it: the rank-fused kernel
 graph made kernel-first worse for every panel (baseline 0.668 → 0.815, Arm 3a 0.734 → 0.898; point values on
-one design split, no interval), so Route 5's kernel hypothesis has no support there; the concatenated graph
+one design split, no interval), so Route 5's kernel hypothesis was not borne out on that split; the concatenated graph
 stays the measure, rank-fused is reported beside it.
 
 F7 is set from `scripts/study_reveal.py` on v3 design data (`var/study/reveal_gain_41.json`; a fresh unpatched

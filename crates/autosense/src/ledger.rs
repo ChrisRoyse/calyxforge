@@ -44,6 +44,11 @@ pub struct Ledger<'a> {
 }
 
 impl<'a> Ledger<'a> {
+    /// The store this ledger writes to (for reads that go with a ledger step, such as the seal manifest).
+    pub fn store(&self) -> &'a Store {
+        self.store
+    }
+
     pub fn new(store: &'a Store) -> Self {
         Self { store }
     }
