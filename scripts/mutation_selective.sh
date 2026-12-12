@@ -27,4 +27,5 @@ run $G 's|    if admitted_senses < MIN_SENSES {|    if admitted_senses < 1 {|' -
 P=(-p autosense-pipeline --test selective_tier)
 run $T 's|    coverage >= MIN_COVERAGE \&\& risk.upper <= SERVED_RISK|    coverage >= MIN_COVERAGE \&\& risk.mean <= SERVED_RISK|' "${P[@]}"
 run $T 's#(conf\[i\] >= cert.threshold).then(#true.then(#' "${P[@]}"
+run $T 's|risk.upper <= SERVED_RISK \&\& finite_sample_rejects|risk.upper <= SERVED_RISK|' "${P[@]}"
 run $T 's|let cert = fixed_sequence(&pv, alpha)|let cert = fixed_sequence(\&pv, 1.0)|' "${P[@]}"

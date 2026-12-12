@@ -202,12 +202,13 @@ def main():
         o = sel["one_row_per_function"]
         check("Clopper-Pearson upper (scipy) on the reported one-row-per-function counts", abs(cp_upper(o["wrong"], o["served"], 0.001) - o["clopper_pearson_upper"]) < 1e-6, [cp_upper(o["wrong"], o["served"], 0.001), o["clopper_pearson_upper"]])
         fs = sel.get("finite_sample_check") or {}
+        ps = None
         if "p_value" in fs:
             # The pipeline's sealed betting figure, recomputed exactly (order: the calibration's seal-derived seed
             # XOR SEALED_ORDER in selective_tier.rs).
             ps = agrapa_p(statistic(per_function(srows, lam)), R / (1 + R), fs.get("population_functions"), order_seed ^ 0x5EA1ED0000000001)
             check("sealed finite-sample betting p-value, recomputed", abs(ps - fs["p_value"]) <= 1e-9 * max(abs(ps), 1e-300), [ps, fs["p_value"]])
-        verified = cov >= 0.40 and up <= R
+        verified = cov >= 0.40 and up <= R and bool(fs.get("p_value") is not None and ps <= fs["alpha"])
         check("the verdict 'verified' is what the recomputed figures give", verified == sel["verified"], {"recomputed": verified, "reported": sel["verified"]})
         # Reported beside the criterion, not the criterion: packages as clusters (group names are "package::file::fn").
         up_pkg = bootstrap_upper(wrong, [r["group"].split("::")[0] for r in served], 0.001)

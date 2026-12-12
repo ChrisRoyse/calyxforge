@@ -65,7 +65,8 @@ fn a_reading_decisive_on_most_functions_is_certified_there_and_holds_on_fresh_ro
     assert!(v["risk_served"]["mean"].as_f64().unwrap() <= SERVED_RISK, "{v}");
     // "verified" is the stricter sealed confirmation (upper bound at alpha 0.001), and says exactly that.
     let upper = v["risk_served"]["upper"].as_f64().unwrap();
-    assert_eq!(v["verified"], serde_json::json!(upper <= SERVED_RISK && v["coverage"].as_f64().unwrap() >= MIN_COVERAGE), "{v}");
+    let finite = v["finite_sample_check"]["rejects"].as_bool().unwrap();
+    assert_eq!(v["verified"], serde_json::json!(upper <= SERVED_RISK && v["coverage"].as_f64().unwrap() >= MIN_COVERAGE && finite), "{v}");
     assert_eq!(answers.iter().filter(|a| a.is_some()).count() as u64, v["served"].as_u64().unwrap());
 }
 
@@ -82,7 +83,8 @@ fn the_sealed_confirmation_reads_the_upper_bound_not_the_mean() {
     use autosense_assay::boot::Interval;
     use autosense_pipeline::selective_tier::sealed_verified;
     let iv = |mean: f64, upper: f64| Interval { mean, lower: 0.0, upper, alpha: 0.001, n_boot: 20000, clusters: 400, rows: 2000 };
-    assert!(sealed_verified(0.5, &iv(0.02, 0.04)));
-    assert!(!sealed_verified(0.5, &iv(0.03, 0.06)), "a mean under the ceiling with an upper bound over it is not confirmed");
-    assert!(!sealed_verified(0.39, &iv(0.01, 0.02)), "too little served");
+    assert!(sealed_verified(0.5, &iv(0.02, 0.04), true));
+    assert!(!sealed_verified(0.5, &iv(0.03, 0.06), true), "a mean under the ceiling with an upper bound over it is not confirmed");
+    assert!(!sealed_verified(0.39, &iv(0.01, 0.02), true), "too little served");
+    assert!(!sealed_verified(0.5, &iv(0.01, 0.02), false), "the finite-sample test must also reject");
 }

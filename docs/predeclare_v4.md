@@ -18,17 +18,14 @@ tier on the decision anchor Y_bin (pass / does not pass):
   percentile, 20,000 resamples of the served functions with replacement, ChaCha8 seed 0x5EED_B007, statistic
   Σ wrong / Σ served over the resampled functions, upper bound = order statistic 19,979 (0-based) of the sorted
   20,000. J4 re-implements it in numpy with its own random stream and must agree within 0.005.
-  Splits are by function, so all 52 packages appear in every split. As in §4, the randomness is the
-  drand-seeded split of a fixed set of functions, so resampling functions matches how Sealed-Final was drawn,
-  whatever the dependence between functions of one package; what it supports is a statement about the unseen
-  functions of these 52 packages, not about new packages. A bootstrap resampling packages (52 clusters) is
-  reported beside it, as the figure for a reader who wants new packages; it is not the criterion, and if its
-  upper bound exceeds 0.05 the headline says so.
-  The percentile bootstrap is the contract's method for every sealed interval; at α = 0.001 it is an
-  approximation with no finite-sample guarantee that far in the tail. Reported beside it, not replacing it:
-  the calibration's own without-replacement betting test run on the sealed rows at α = 0.001 (reading order
-  from the seal seed XOR a fixed constant). It is valid in finite samples by the argument in §4. If it does
-  not reject while the bootstrap says "verified", the headline says so.
+  Splits are by function, so all 52 packages appear in every split. The bootstrap resamples functions, the
+  unit the split draws; it is an approximation, and with errors correlated within packages it may be
+  optimistic. A bootstrap resampling packages (52 clusters) is reported beside it; if its upper bound exceeds
+  0.05 the headline says so. Because the percentile bootstrap at α = 0.001 has no finite-sample guarantee
+  that far in the tail, **"verified" also requires** the calibration's own without-replacement betting test,
+  run on the sealed rows at α = 0.001 (reading order from the seal seed XOR a fixed constant), to reject
+  "risk among served ≥ 0.05". That test is valid in finite samples whatever the dependence between functions,
+  by the argument in §4. Decided after J5's review of this document, before any v4 data.
 * **Confirmed by J4** (§6): the claim "unlocked and verified" is stated without qualification only if
   confseq's adaptive-Kelly betting test also rejects at α = 0.01 at the certified threshold. If it does not, the
   report states "unlocked by the pipeline's test, not confirmed by a second test", because a second valid
@@ -132,7 +129,9 @@ label is set by J1's full run, which these senses never see.
 * Shots and α: the 50-shot budget is the family-wise α = 0.05 split into units of 0.001 (Bonferroni over every
   look at Eval-Certify). The calibration is **one** look: one fixed-sequence test at α = 0.01, which spends
   10 units. The 16 thresholds share that single α by the fixed-sequence argument below; the 10 shots are not
-  10 separate tests.
+  10 separate tests. The other 40 units are the admission gate's looks (≤ 18 + ≤ 10 + ≤ 12): each admits or
+  refuses one sense on Eval-Certify, H0 "the sense adds no more than δ = 0.05 bits over the seated panel", by a
+  cluster-bootstrap interval at α_adj = 0.001, as in v3 and the contract.
   Fixed-sequence: the certified threshold is the last rejected before the first that is not. Testing
   hypotheses in an order fixed in advance, each at the full α and stopping at the first non-rejection,
   controls the family-wise error at α (Bauer 1991; the Learn-then-Test fixed-sequence procedure, Angelopoulos
@@ -172,7 +171,7 @@ Forecasts are my probabilities, to be Brier-scored after the seal (judge J6).
 | # | statement about v4 | P |
 |---|---|---|
 | F1 | the D22 calibration unlocks the tier for Arm 3a (Eval-Certify coverage ≥ 0.40) | 0.8 |
-| F2 | **unlocked and verified** (F1 and the sealed criterion of §1) | 0.65 |
+| F2 | **unlocked and verified** (F1 and the sealed criterion of §1) | 0.5 |
 | F3 | sealed served coverage ≥ 0.50 | 0.45 |
 | F4 | sealed risk among served (point) ≤ 0.03 | 0.6 |
 | F5 | Arm 3a admits ≥ 5 senses | 0.92 |

@@ -190,25 +190,29 @@ pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train:
     let post: Vec<f64> = served.iter().flat_map(|i| [1.0 - p[*i], p[*i]]).collect();
     let ys: Vec<usize> = served.iter().map(|i| y[*i]).collect();
     let region = binary_readout(&post, 2, &ys, &g, 1).unwrap_or_else(|e| json!({ "refusal": e }));
-    let verified = sealed_verified(coverage, &risk);
-    // Beside the contract's bootstrap (which has no finite-sample guarantee that far in the tail): the same
-    // without-replacement betting test as the calibration, on these rows, at the sealed level. Reported, not the criterion.
+    // With the contract's bootstrap (which has no finite-sample guarantee that far in the tail): the same
+    // without-replacement betting test as the calibration, on these rows, at the sealed level. Both must hold.
     let sealed_alpha = risk.alpha;
-    let finite = served_risk_pvalue(&shares(&conf, &wrong, &groups, cert.threshold), SERVED_RISK, draw.population, draw.order_seed ^ SEALED_ORDER)
-        .map(|p| json!({ "test": "aGRAPA betting test without replacement over the unseen functions (as the calibration)", "p_value": p, "alpha": sealed_alpha,
-            "rejects": p <= sealed_alpha, "population_functions": draw.population }))
-        .unwrap_or_else(|e| json!({ "refusal": e }));
+    let finite_p = served_risk_pvalue(&shares(&conf, &wrong, &groups, cert.threshold), SERVED_RISK, draw.population, draw.order_seed ^ SEALED_ORDER);
+    let finite_rejects = matches!(finite_p, Ok(p) if p <= sealed_alpha);
+    let finite = match &finite_p {
+        Ok(p) => json!({ "test": "aGRAPA betting test without replacement over the unseen functions (as the calibration)", "p_value": p, "alpha": sealed_alpha,
+            "rejects": finite_rejects, "population_functions": draw.population }),
+        Err(e) => json!({ "refusal": e }),
+    };
+    let verified = sealed_verified(coverage, &risk, finite_rejects);
     let refused = conf.len() - served.len();
     Ok((json!({ "status": "evaluated", "threshold": cert.threshold, "rows": conf.len(), "served": served.len(), "refused": refused, "coverage": coverage,
         "risk_served": risk, "one_row_per_function": one_per_function(&conf, &wrong, &groups, cert.threshold, risk.alpha),
         "served_region_bits": region, "unconverged_fits": unconverged, "finite_sample_check": finite,
         "refusal_for_unserved": { "code": "ERR_INSUFFICIENT_BITS", "message": format!("confidence below the certified threshold {:.6}; the panel is not certified sufficient for this query", cert.threshold) },
-        "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK }, "rows_jsonl": row_file }), answers))
+        "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK, "finite_sample_test_rejects_at": risk.alpha }, "rows_jsonl": row_file }), answers))
 }
 
-/// D22's sealed confirmation: enough served, and the served risk's upper bound (not its mean) at most the ceiling.
-pub fn sealed_verified(coverage: f64, risk: &autosense_assay::boot::Interval) -> bool {
-    coverage >= MIN_COVERAGE && risk.upper <= SERVED_RISK
+/// D22's sealed confirmation: enough served, the served risk's bootstrap upper bound (not its mean) at most the
+/// ceiling, and the finite-sample betting test rejecting "risk >= ceiling" at the sealed level.
+pub fn sealed_verified(coverage: f64, risk: &autosense_assay::boot::Interval, finite_sample_rejects: bool) -> bool {
+    coverage >= MIN_COVERAGE && risk.upper <= SERVED_RISK && finite_sample_rejects
 }
 
 /// The calibration level for D22.
