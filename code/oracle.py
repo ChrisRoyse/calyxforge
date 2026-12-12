@@ -3,6 +3,8 @@ pinned image with no network, and writes the raw record. It judges nothing:
 `autosense audit-oracle` reads these files and decides what is valid.
 
 Stages (each resumable; a finished record is never rerun):
+  probe     one unpatched run per package; test files that fail to collect there
+            (a missing test-only dependency) are left out of every later run
   base      every package's unpatched suite, REPEATS times
   mutants   the patch list, generated inside the image
   sentinel  one run per function with its body replaced by a raise
@@ -75,13 +77,22 @@ def main():
     packages = [p for p, s in sorted(sources.items()) if "error" not in s and s.get("tests") and (not args.only or p in args.only)]
     pool = concurrent.futures.ThreadPoolExecutor(args.workers)
 
+    # Stage: probe. Collection errors on the untouched code name the test files to leave out.
+    probe_path = os.path.join(args.out, "collect_probe.jsonl")
+    probed = {r["package"] for r in load(probe_path)}
+    def probe(pkg):
+        r = run_suite(args.image, {"package": pkg, "patch": None, "deselect": [], "suite_timeout": 300, "test_timeout": 30})
+        append(probe_path, {"package": pkg, "result": r})
+    list(pool.map(probe, [p for p in packages if p not in probed]))
+    ignore = {r["package"]: sorted({c[0] for c in r["result"].get("collect_errors", [])}) for r in load(probe_path)}
+
     # Stage: base.
     base_path = os.path.join(args.out, "base_runs.jsonl")
     done = {(r["package"], r["repeat"]) for r in load(base_path)}
     def base(job):
         pkg, rep = job
-        r = run_suite(args.image, {"package": pkg, "patch": None, "deselect": [], "suite_timeout": 300, "test_timeout": 30})
-        append(base_path, {"package": pkg, "repeat": rep, "signature": signature(r), "result": r})
+        r = run_suite(args.image, {"package": pkg, "patch": None, "deselect": [], "ignore": ignore.get(pkg, []), "suite_timeout": 300, "test_timeout": 30})
+        append(base_path, {"package": pkg, "repeat": rep, "ignore": ignore.get(pkg, []), "signature": signature(r), "result": r})
     list(pool.map(base, [(p, k) for p in packages for k in range(args.repeats) if (p, k) not in done]))
     by_pkg = {}
     for r in load(base_path):
@@ -102,7 +113,7 @@ def main():
     fixtures = [p for p in packages if sources[p].get("fixture")]
     for p in fixtures:
         deselect[p], budget[p] = [], 60
-    print(json.dumps({"stage": "base", "candidates": len(packages), "usable": usable, "fixtures": fixtures}), flush=True)
+    print(json.dumps({"stage": "base", "candidates": len(packages), "usable": usable, "fixtures": fixtures, "ignored_files": {p: ignore[p] for p in usable if ignore.get(p)}}), flush=True)
 
     # Stage: mutants (generated inside the image).
     mut_path = os.path.join(args.out, "mutants.jsonl")
@@ -126,7 +137,7 @@ def main():
     done = {(r["id"], r["repeat"]) for r in load(run_path)}
     def one(job):
         m, rep = job
-        r = run_suite(args.image, {"package": m["package"], "patch": m["patch"], "deselect": deselect[m["package"]], "suite_timeout": budget[m["package"]], "test_timeout": 10})
+        r = run_suite(args.image, {"package": m["package"], "patch": m["patch"], "deselect": deselect[m["package"]], "ignore": ignore.get(m["package"], []), "suite_timeout": budget[m["package"]], "test_timeout": 10})
         append(run_path, {"id": m["id"], "group": m["group"], "kind": m["kind"], "repeat": rep, "signature": signature(r), "returncode": r.get("returncode"), "exit": r.get("exit"),
                           "seconds": r.get("seconds"), "suite_timeout": bool(r.get("suite_timeout")), "failures": r.get("failures", []), "collect_errors": r.get("collect_errors", []),
                           "harness_error": r.get("harness_error"), "passed": r.get("counts", {}).get("passed")})

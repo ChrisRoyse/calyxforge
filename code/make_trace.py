@@ -61,8 +61,8 @@ def base_facts(raw):
     by = collections.defaultdict(list)
     for l in open(os.path.join(raw, "base_runs.jsonl")):
         r = json.loads(l)
-        by[r["package"]].append(r["result"])
-    return {p: {"deselect": sorted({f[0] for f in rs[0].get("failures", [])}), "passed": rs[0].get("counts", {}).get("passed")} for p, rs in by.items()}
+        by[r["package"]].append(dict(r["result"], ignore=r.get("ignore", [])))
+    return {p: {"deselect": sorted({f[0] for f in rs[0].get("failures", [])}), "ignore": rs[0]["ignore"], "passed": rs[0].get("counts", {}).get("passed")} for p, rs in by.items()}
 
 
 def stage_trace(args):
@@ -95,7 +95,7 @@ def stage_trace(args):
         given = untraced is not None
         allowed = max(1, int(UNTRACED_MAX * base[pkg]["passed"]))
         for attempt in (0, 1, 2):
-            req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
+            req = {"package": pkg, "deselect": base[pkg]["deselect"] + (untraced or []), "ignore": base[pkg]["ignore"], "functions": sorted(per_pkg[pkg].values(), key=lambda f: f["group"])}
             try:
                 p = sandbox(args.image, ["python", "/tools/trace_runner.py"], json.dumps(req), timeout=7200)
             except subprocess.TimeoutExpired:

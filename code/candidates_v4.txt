@@ -12,3 +12,8 @@ pyparsing-ext pybase62 base32-crockford zxcvbn pyjsparser esprima first pipe fro
 pyfiglet webob python-multipart pygments chardet tqdm cloudpickle diskcache peewee elementpath construct colorama
 textwrap3 wrapt pyrsistent humanize-bytes snowballstemmer jsonlines ndjson tablib python-box glob2 natsort pycountry
 iso3166 pycron cssutils mistune-contrib smartypants typogrify python-markdown-math pymdown-extensions-lite ujson-pure
+# batch 2 (added 2026-12-12 after the first base audit kept 29 of 76)
+ptyprocess distro py-cpuinfo ifaddr dnspython dpkt crc pylru pypubsub outcome sniffio exceptiongroup python-jsonpath jsonpath-python
+cached-property contextlib2 pathvalidate isoweek holidays lunardate hijri-converter textdistance strsimpy flashtext coolname rstr exrex
+sre-yield dicttoxml dict2xml jproperties javaproperties environ-config python-dotenv plumbum sh lizard pyhamcrest reactivex
+sanitize-filename pyperclip columnar crcmod hexdump inflect-lite num2word cssselect2 pyjson5 jsonref jsonpath-rw-ext pyrfc6266

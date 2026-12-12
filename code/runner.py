@@ -37,6 +37,10 @@ def main():
            f"--timeout={req.get('test_timeout', 10)}", "--timeout-method=signal"]
     for d in req.get("deselect", []):
         cmd += ["--deselect", d]
+    # Test files that could not be collected on the untouched code (a missing test-only dependency):
+    # left out of every run, never edited.
+    for g in req.get("ignore", []):
+        cmd += ["--deselect", g] if "::" in g else ["--ignore", g]
     t0 = time.time()
     timed_out = False
     try:

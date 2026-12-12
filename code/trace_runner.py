@@ -72,6 +72,8 @@ def main():
            "--timeout=900", "--timeout-method=signal"]
     for d in req.get("deselect", []):
         cmd += ["--deselect", d]
+    for g in req.get("ignore", []):
+        cmd += ["--deselect", g] if "::" in g else ["--ignore", g]
     t0 = time.time()
     try:
         p = subprocess.run(cmd, cwd=WORK, env=env, capture_output=True, text=True, timeout=req.get("suite_timeout", 3000))
