@@ -17,9 +17,13 @@ tier on the decision anchor Y_bin (pass / does not pass):
   The bootstrap is pinned in code (`autosense_assay::boot::cluster_bootstrap` via `anchors::interval`):
   percentile, 20,000 resamples of the served functions with replacement, ChaCha8 seed 0x5EED_B007, statistic
   Σ wrong / Σ served over the resampled functions, upper bound = order statistic 19,979 (0-based) of the sorted
-  20,000. J4 re-implements it in numpy with its own random stream and must agree within 0.005. Splits are by function, so all 52 packages appear in every split; the population this holds for is
-  functions of these 52 packages. A bootstrap resampling packages instead (52 clusters) is reported beside it
-  and is not the criterion; if its upper bound exceeds 0.05 the report says so in the headline.
+  20,000. J4 re-implements it in numpy with its own random stream and must agree within 0.005.
+  Splits are by function, so all 52 packages appear in every split. As in §4, the randomness is the
+  drand-seeded split of a fixed set of functions, so resampling functions matches how Sealed-Final was drawn,
+  whatever the dependence between functions of one package; what it supports is a statement about the unseen
+  functions of these 52 packages, not about new packages. A bootstrap resampling packages (52 clusters) is
+  reported beside it, as the figure for a reader who wants new packages; it is not the criterion, and if its
+  upper bound exceeds 0.05 the headline says so.
 * **Confirmed by J4** (§6): the claim "unlocked and verified" is stated without qualification only if
   confseq's adaptive-Kelly betting test also rejects at α = 0.01 at the certified threshold. If it does not, the
   report states "unlocked by the pipeline's test, not confirmed by a second test", because a second valid
@@ -91,20 +95,39 @@ label is set by J1's full run, which these senses never see.
 * Threshold grid, from design splits only: the predictor fitted on Design-Train scores Design-Select; the
   confidences reaching coverages 0.20, 0.25, …, 0.95 are the candidate thresholds. The sequence starts at the
   coverage with the most expected evidence `coverage × (0.05 − design risk)` and loosens from there.
-* Test: for each threshold in order, H0 "row-weighted risk among served ≥ 0.05". Statistic per function:
+* Test: for each threshold in order, H0 "row-weighted risk among served ≥ 0.05 over the population P", where
+  P is every function in Eval-Certify or Sealed-Final: the functions the design-fitted predictor never saw.
+  N = |P| comes from the seal manifest (function counts per split; no label). Statistic per function:
   `(wrong_served − 0.05·served + 0.05·8) / (1.05·8)` in [0, 1]; aGRAPA betting test (Waudby-Smith & Ramdas 2023)
-  over functions in a seeded order (seed 0xD22); p = 1 / max capital. Level α = 0.01 = 10 shots × 0.001.
-  Why this is a valid test. Write r = 0.05, M = 8, and for a function g, w_g wrong served rows and s_g served
-  rows (0 ≤ w_g ≤ s_g ≤ M, enforced). u_g = (w_g − r·s_g + r·M) / ((1 + r)·M) lies in [0, 1/(1+r)]. The
-  hypothesis is about the population of functions drawn like these: row-weighted risk E[w]/E[s] ≥ r, which is
-  E[w − r·s] ≥ 0, which is E[u] ≥ m with m = r/(1+r). The +r·M term is the shift that makes u nonnegative, not
-  a bias: it adds the same constant to u and to m. Eval-Certify functions are assigned by a hash of the function
-  name, so they are an i.i.d.-like draw, and are visited in a random order fixed by the seed. Each bet is λ_t ≥ 0
-  on "the mean is below m", chosen from earlier functions only, with λ_t ≤ 0.9/(1 − m); so each factor
-  1 − λ_t(u_t − m) is positive, with conditional expectation ≤ 1 under H0. The capital is a nonnegative
-  supermartingale, and Ville's inequality gives P(max capital ≥ 1/α) ≤ α. Tested in
-  `crates/autosense/src/selective.rs`: rejection rate at or below α under a clustered null and a row-level null,
-  and above it when rows are wrongly treated as independent.
+  in its without-replacement form (Waudby-Smith & Ramdas 2020), over Eval-Certify's functions in an order from
+  the seal seed (`sha256("autosense.d22.order" 0x1f SEAL_SEED)`, first 8 bytes); p = 1 / max capital.
+  Level α = 0.01.
+  Why this is a valid test, and why dependence between functions (a shared package) does not matter. Write
+  r = 0.05, M = 8, and for a function g, w_g wrong served rows and s_g served rows (0 ≤ w_g ≤ s_g ≤ M, enforced).
+  u_g = (w_g − r·s_g + r·M) / ((1 + r)·M) lies in [0, 1/(1+r)]. Risk among served over P is Σ_P w / Σ_P s, so
+  H0 is Σ_P (w − r·s) ≥ 0, which is mean_P(u) ≥ m with m = r/(1+r). (The +r·M term is a shift that makes u
+  nonnegative; it adds the same constant to u and to m.) P and every u_g are fixed numbers once the design
+  splits and the predictor are fixed. The only randomness the test uses is the drand-seeded split: given the
+  design splits, each remaining function lands in Eval-Certify or Sealed-Final by a hash of the function name
+  and the seal seed, so Eval-Certify is a uniformly random subset of P, and the seal-seeded order makes the
+  reading a uniformly random sequential draw without replacement. Before the t-th function, the most H0
+  allows the rest of P to average is no less than m_t = (N·m − S_{t−1}) / (N − t + 1), with S the sum seen so
+  far; each bet λ_t ≥ 0 on "below m_t" is chosen from earlier functions only and kept below 0.9/(1 − m_t),
+  so every factor 1 + λ_t(m_t − u_t) is positive with conditional expectation ≤ 1 under H0. The capital is a
+  nonnegative supermartingale and Ville's inequality gives P(max capital ≥ 1/α) ≤ α. Nothing here assumes
+  functions are independent of each other: how errors cluster by package changes the numbers in P, not the
+  draw. What the certificate is about is therefore P, the unseen functions of these 52 packages, and not new
+  packages (§7).
+  Tested in `crates/autosense/src/selective.rs`: on a finite population whose bad functions are all in two of
+  forty "packages" and whose risk is exactly 0.05, random halves reject at or below α; read in a non-random
+  order (bad functions last), the same halves reject far more often, so the random order carries the
+  argument; the finite-population test is at least as strong as the independent one on a clear alternative.
+  The level test catches an error of 0.01 in the null mean but not one of 0.005; smaller arithmetic errors are
+  J4's job, which recomputes every p-value exactly (§6).
+* Shots and α: the 50-shot budget is the family-wise α = 0.05 split into units of 0.001 (Bonferroni over every
+  look at Eval-Certify). The calibration is **one** look: one fixed-sequence test at α = 0.01, which spends
+  10 units. The 16 thresholds share that single α by the fixed-sequence argument below; the 10 shots are not
+  10 separate tests.
   Fixed-sequence: the certified threshold is the last rejected before the first that is not. Testing
   hypotheses in an order fixed in advance, each at the full α and stopping at the first non-rejection,
   controls the family-wise error at α (Bauer 1991; the Learn-then-Test fixed-sequence procedure, Angelopoulos
@@ -116,7 +139,9 @@ label is set by J1's full run, which these senses never see.
 * Changes made to this procedure on v3 design data, all before v4 data, each in a commit:
   the sequence start (v3 design data showed low-coverage thresholds carry too little evidence to start a
   fixed sequence), α via 10 shots, aGRAPA bets instead of a fixed-variance bet, row counts scaled by 8 instead of
-  per-function shares (row-weighted risk is what the sealed check scores).
+  per-function shares (row-weighted risk is what the sealed check scores); and, after J5's review of the draft,
+  the without-replacement form over the population P with a seal-seeded order, in place of an argument that
+  leaned on functions being independent.
 * On v3 design data (Design-Select as a stand-in for Eval-Certify, so optimistic): Arm 3a certifies 0.50
   coverage, Arm 3b 0.40, Arm 3a plus the Y_bin reader 0.60.
 
@@ -141,8 +166,8 @@ Forecasts are my probabilities, to be Brier-scored after the seal (judge J6).
 
 | # | statement about v4 | P |
 |---|---|---|
-| F1 | the D22 calibration unlocks the tier for Arm 3a (Eval-Certify coverage ≥ 0.40) | 0.75 |
-| F2 | **unlocked and verified** (F1 and the sealed criterion of §1) | 0.62 |
+| F1 | the D22 calibration unlocks the tier for Arm 3a (Eval-Certify coverage ≥ 0.40) | 0.8 |
+| F2 | **unlocked and verified** (F1 and the sealed criterion of §1) | 0.65 |
 | F3 | sealed served coverage ≥ 0.50 | 0.45 |
 | F4 | sealed risk among served (point) ≤ 0.03 | 0.6 |
 | F5 | Arm 3a admits ≥ 5 senses | 0.92 |
@@ -155,16 +180,20 @@ Forecasts are my probabilities, to be Brier-scored after the seal (judge J6).
 | F12 | the Ward guard evaluates on Arm 3a's served answers (is built, not refused) | 0.55 |
 | F13 | judge J4 agrees with every recomputed figure | 0.9 |
 | F14 | judge J5 returns ACCEPT on this predeclaration | 0.25 |
-| F15 | confseq's test (J4) also rejects at Arm 3a's certified threshold ("confirmed", §1) | 0.4 |
+| F15 | confseq's test (J4) also rejects at Arm 3a's certified threshold ("confirmed", §1) | 0.6 |
 
-J4 run on the v3 Arm 3a design probe (`var/study/j4_probe/`): every recomputed figure agrees; it fails as it
-should on a flipped label, a dropped row, a looser reported certificate and a changed coverage; on coin-flip
-labels confseq rejects nothing (p = 1). confseq's adaptive-Kelly test, at its default prior, is less powerful than
-the pipeline's aGRAPA here: p = 0.0064 at the strictest threshold and 0.0164 at the certified one (pipeline 0.0036,
-0.0089). On that run the certificate would read "not confirmed by a second test". Its settings are left at
-confseq's defaults; F15 is my forecast with that known. (A first version of J4 passed aKelly's signed bet to
-confseq's negative process unnegated, which bets the wrong way; it could never have confirmed anything. Found by
-this run, fixed in commit 6e40712.)
+J4 run on the v3 Arm 3a design probe (`var/study/j4_probe/`), two ways: as independent draws, and with the
+without-replacement arithmetic switched on with the v3 seal's population and order (an arithmetic exercise
+only: Design-Select is not drawn from that population). Both times every recomputed figure agrees, and every
+p-value matches the pipeline's to the last digit. It fails as it should on a flipped label, a dropped row, a
+looser reported certificate, a changed coverage, a p-value changed by one part in a million, and a population
+changed by 50; on coin-flip labels confseq rejects nothing (p = 1). As independent draws, confseq's test at its
+default prior is less powerful than aGRAPA (p = 0.014 at the certified threshold against 0.0089) and would leave
+the certificate "not confirmed"; in the without-replacement exercise it confirms (0.0041 against 0.0027). Its
+settings stay at confseq's defaults; F15 is my forecast knowing both. (A first version of J4 passed aKelly's
+signed bet to confseq's negative process unnegated, which bets the wrong way; it could never have confirmed
+anything. Found by this run, fixed in 6e40712. Its first p-value tolerance was absolute and let the
+one-in-a-million change through on a small p; made relative.)
 
 Measured on v3 design data and reported here so the forecasts can be read against it: the rank-fused kernel
 graph made kernel-first worse for every panel (baseline 0.668 → 0.815, Arm 3a 0.734 → 0.898; point values on
@@ -185,8 +214,8 @@ gate (α_adj = 0.001, interval must exclude zero) to admit them.
 | J1 upstream test suites, run in the image | package authors | every label |
 | J2 drand round R | League of Entropy | I chose the sealed functions |
 | J3 GitHub Actions: tests, planted faults in the tier, known answers for reveal and fork replay | GitHub runs it; I wrote the tests | it only passes on my machine |
-| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets, on the same statistic (it does not recompute the pipeline's aGRAPA p-value; it is a second valid test of the same hypothesis, with the consequence fixed in §1) | method authors' code (scipy, confseq); the script by me | a recomputed figure disagrees: the pipeline's arithmetic is wrong. The second test not rejecting: the unlock rests on one test only |
-| J5 `scripts/judge_review.py`: Qwen4-35B, a model I did not train, with a fixed adversarial brief, on this document and on the final report, verbatim | Alibaba | leakage, moved goalposts, unsupported claims |
+| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; every p-value of the sequence recomputed exactly (the reading order and aGRAPA without replacement written again in Python from the definitions; relative tolerance 1e-9); Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets and its own without-replacement form (`N`), on the same statistic (it does not recompute the pipeline's aGRAPA p-value; it is a second valid test of the same hypothesis, with the consequence fixed in §1) | method authors' code (scipy, confseq); the script by me | a recomputed figure disagrees: the pipeline's arithmetic is wrong. The second test not rejecting: the unlock rests on one test only |
+| J5 `scripts/judge_review.py`: Qwen4-35B, a model I did not train, with a fixed adversarial brief **that I wrote**, on this document and on the final report, verbatim | the model by Alibaba; the brief by me | leakage, moved goalposts, unsupported claims |
 | J6 these forecasts, Brier-scored | the calendar | my story after the fact |
 
 Not confirmed by anyone: a human other than me re-running `reproduce.sh`. J4's second test shares the
