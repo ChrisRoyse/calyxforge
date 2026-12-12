@@ -63,7 +63,7 @@ def main():
     pkg = req["package"]
     info = json.load(open(os.path.join(CORPUS, "SOURCES.json")))[pkg]
     shutil.copytree(os.path.join(CORPUS, pkg), WORK, symlinks=True)
-    targets = [{"file": os.path.join(WORK, f["module"]), "qualname": f["qualname"], "start": f["start"], "end": f["end"], "group": f["group"]} for f in req["functions"]]
+    targets = [{"file": os.path.join(WORK, f["module"]), "qualname": f["qualname"], "start": f["start"], "end": f["end"], "group": f["group"], "patches": f.get("patches", [])} for f in req["functions"]]
     json.dump(targets, open("/tmp/targets.json", "w"))
     res_path, trace_path = "/tmp/result.json", "/tmp/trace.json"
     env = dict(os.environ, HARNESS_OUT=res_path, TRACE_OUT=trace_path, TRACE_ROOT=WORK + "/", TRACE_TARGETS="/tmp/targets.json",
@@ -139,6 +139,7 @@ def main():
                       "captures": {g: [[t, base64.b64encode(b).decode()] for t, b in v] for g, v in caps.items()},
                       "entries": {str(tindex[t]): [[m, q, base64.b64encode(b).decode()] for m, q, b in v] for t, v in entries.items() if t in tindex},
                       "entry_use": {str(tindex[t]): v for t, v in tr.get("entry_use", {}).items() if t in tindex},
+                      "forks": {g: [[tindex[t], c] for t, c in v if t in tindex] for g, v in tr.get("forks", {}).items()},
                       "checks": {str(tindex[t]): n for t, n in tr.get("checks", {}).items() if t in tindex}}))
 
 

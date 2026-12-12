@@ -77,8 +77,10 @@ def stage_trace(args):
     base = base_facts(args.raw)
     per_pkg = collections.defaultdict(dict)
     for m in mutants.values():
-        f = per_pkg[m["package"]].setdefault(m["group"], {"group": m["group"], "module": m["module"], "qualname": m["qualname"], "start": m["patch"]["start"], "end": m["patch"]["end"], "sites": []})
+        f = per_pkg[m["package"]].setdefault(m["group"], {"group": m["group"], "module": m["module"], "qualname": m["qualname"], "start": m["patch"]["start"], "end": m["patch"]["end"], "sites": [], "patches": []})
         f["sites"].append({"id": m["id"], "site": m["site"]})
+        if args.fork_replay:
+            f["patches"].append({"id": m["id"], "replacement": m["patch"]["replacement"]})
     os.makedirs(args.out, exist_ok=True)
     def one(pkg):
         dest = os.path.join(args.out, f"{pkg}.summary.json")
@@ -120,7 +122,7 @@ def stage_trace(args):
         r["untraced_test_count"] = left_out
         json.dump(r.pop("captures"), open(os.path.join(args.out, f"{pkg}.captures.json"), "w"))
         json.dump(r.pop("entries"), open(os.path.join(args.out, f"{pkg}.entries.json"), "w"))
-        json.dump({"entry_use": r.pop("entry_use", {}), "checks": r.pop("checks", {})}, open(os.path.join(args.out, f"{pkg}.reveal.json"), "w"))
+        json.dump({"entry_use": r.pop("entry_use", {}), "checks": r.pop("checks", {}), "forks": r.pop("forks", {})}, open(os.path.join(args.out, f"{pkg}.reveal.json"), "w"))
         json.dump(r, open(dest + ".tmp", "w"))
         os.replace(dest + ".tmp", dest)
         return pkg, {"seconds": r["seconds"], "tests": r["tests_traced"], "functions": len(r["functions"]), "found": r["found"], "with_captures": r["with_captures"],
@@ -258,6 +260,7 @@ def main():
     ap.add_argument("--stage", required=True, choices=["trace", "replay", "entry"])
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--untraced-from", help="a trace directory whose lists of untraced tests are to be reused (the determinism probe)")
+    ap.add_argument("--fork-replay", action="store_true", help="give the tracer each function's patches, for fork-at-entry replay where arguments cannot be pickled")
     ap.add_argument("--trace-cohort", help="a cohort directory: --stage trace traces every function it holds for the packages in --data (the determinism probe)")
     args = ap.parse_args()
     {"trace": stage_trace, "replay": stage_replay, "entry": stage_entry}[args.stage](args)

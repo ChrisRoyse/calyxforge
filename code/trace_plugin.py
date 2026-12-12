@@ -21,17 +21,28 @@ Records, for source files under TRACE_ROOT (the package, never its tests):
     and, per test, how many comparisons and assert* calls its frames executed
     after its first captured entry call.
 
+  - fork-at-entry replay (Route 3 of #10): where a call's arguments cannot be
+    pickled, the process forks at the call's entry; each child calls the
+    untouched function, or one patched version of it, on the LIVE arguments,
+    reports how it returned, and exits without resuming the test. No test runs
+    on patched code and no assertion is evaluated.
+
 It reads no test source text and no expected value, and evaluates no
 assertion: opcode names and the names of local variables, as executed, are
 all it looks at. It runs on the base tree only.
 """
+import ast
 import collections
 import dis
 import json
 import os
 import pickle
+import select
+import signal
 import sys
+import textwrap
 import threading
+import types
 
 import pytest
 
@@ -44,9 +55,16 @@ ENTRY_PER_TEST = 6   # calls made from outside the package (a test or fixture) c
 ENTRY_BLOB = 4096
 
 _targets = {}     # (file, qualname) -> (start, end, group)
+_patches = {}     # group -> [(mutant id, replacement text)]
 if os.environ.get("TRACE_TARGETS"):
     for t in json.load(open(os.environ["TRACE_TARGETS"])):
         _targets[(t["file"], t["qualname"])] = (t["start"], t["end"], t["group"])
+        _patches[t["group"]] = [(p["id"], p["replacement"]) for p in t.get("patches", [])]
+FORK_CAP = 12        # forked calls per function
+FORK_PER_TEST = 2    # at most this many from one test
+FORK_SECONDS = 2.0
+_forks = collections.defaultdict(list)                # group -> [(test, {mutant id: code})]
+_patched_code = {}                                     # (group, mutant id) -> code object or a reason it has none
 
 _files = {}
 _current = [None]
@@ -90,18 +108,156 @@ def _capture(frame, group, test):
     co = frame.f_code
     n = co.co_argcount + co.co_kwonlyargcount + bool(co.co_flags & 4) + bool(co.co_flags & 8)
     _busy[0] = True
+    failed = False
     try:
         vals = {k: frame.f_locals[k] for k in co.co_varnames[:n] if k in frame.f_locals}
         blob = pickle.dumps(vals, protocol=4)
         if len(blob) > MAX_BLOB:
             _cap_fail[group] += 1
+            failed = True
         elif blob not in _cap_seen[group]:
             _cap_seen[group].add(blob)
             got.append((test, blob))
     except (Exception, RecursionError):
         _cap_fail[group] += 1
+        failed = True
     finally:
         _busy[0] = False
+    if failed and _patches.get(group):
+        _fork(frame, group, test)
+
+
+def _patched(group, mid, text, original):
+    """The code object of one patched version of `original` (a function), or a string saying why there is none."""
+    key = (group, mid)
+    if key in _patched_code:
+        return _patched_code[key]
+    try:
+        tree = ast.parse(textwrap.dedent(text))
+        fn = next(n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        fn.decorator_list = []
+        free = original.__code__.co_freevars
+        # Free variables (a closure, or the __class__ cell super() needs) are bound by an enclosing function of the same names.
+        outer = ast.parse(f"def __outer({', '.join(free)}):\n    pass\n").body[0] if free else None
+        if outer is not None:
+            outer.body = [fn, ast.Return(value=ast.Name(id=fn.name, ctx=ast.Load()))]
+            tree.body = [outer]
+        else:
+            tree.body = [fn]
+        ast.fix_missing_locations(tree)
+        ns = {}
+        exec(compile(tree, original.__code__.co_filename, "exec"), dict(original.__globals__), ns)
+        made = ns["__outer"](*[None] * len(free)) if free else ns[fn.name]
+        code = made.__code__
+        if sorted(code.co_freevars) != sorted(free):
+            code = "freevars-differ"
+    except Exception as e:  # recorded: this mutant has no forked reading
+        code = "compile:" + type(e).__name__
+    _patched_code[key] = code
+    return code
+
+
+def _fork(frame, group, test):
+    """Fork at this call's entry: one child per version (untouched first), each calling it on the live arguments."""
+    got = _forks[group]
+    if len(got) >= FORK_CAP or sum(1 for t, _ in got if t == test) >= FORK_PER_TEST:
+        return
+    _busy[0] = True
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import replay_probe as rp
+        co = frame.f_code
+        fn = rp.raw_function(sys.modules.get(frame.f_globals.get("__name__")), co.co_qualname) if frame.f_globals.get("__name__") in sys.modules else None
+        if fn is None or fn.__code__ is not co:
+            return
+        pos = co.co_varnames[:co.co_argcount]
+        kwonly = co.co_varnames[co.co_argcount:co.co_argcount + co.co_kwonlyargcount]
+        k = co.co_argcount + co.co_kwonlyargcount
+        star = co.co_varnames[k] if co.co_flags & 4 else None
+        k += 1 if star else 0
+        dstar = co.co_varnames[k] if co.co_flags & 8 else None
+        loc = frame.f_locals
+        args = [loc[n] for n in pos] + (list(loc[star]) if star else [])
+        kw = {n: loc[n] for n in kwonly if n in loc}
+        kw.update(loc[dstar] if dstar else {})
+        cells = dict(zip(co.co_freevars, fn.__closure__ or ()))
+        versions = [(None, co)] + [(mid, _patched(group, mid, text, fn)) for mid, text in _patches[group]]
+        out = {}
+        base = None
+        for mid, code in versions:
+            if isinstance(code, str):
+                out[mid] = "unusable"
+                continue
+            res = _run_forked(rp, fn, code, cells, args, kw)
+            if mid is None:
+                base = res
+                if base.startswith(("unusable", "timeout")):
+                    return
+            else:
+                out[mid] = _code_of(base, res)
+        got.append((test, out))
+    except Exception:
+        return
+    finally:
+        _busy[0] = False
+
+
+ARCH = {"AssertionError": "assert", "TypeError": "type", "AttributeError": "type", "NameError": "type", "UnboundLocalError": "type", "KeyError": "key", "IndexError": "key", "LookupError": "key"}
+
+
+def _code_of(b, c):
+    """The same codes as the differential replay (senses_replay.py)."""
+    if c == b:
+        return "same"
+    if c == "timeout":
+        return "timeout"
+    if c.startswith("exc:"):
+        return ARCH.get(c[4:], "other")
+    if c.startswith("unusable"):
+        return "other"
+    return "diff" if b.startswith("ok:") else "newly_ok"
+
+
+def _run_forked(rp, fn, code, cells, args, kw):
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # child: never returns into the test
+        try:
+            sys.settrace(None)
+            threading.settrace(None)
+            os.close(r)
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            signal.signal(signal.SIGALRM, rp.alarm)
+            closure = tuple(cells[n] for n in code.co_freevars) if code.co_freevars else None
+            f = types.FunctionType(code, fn.__globals__, fn.__name__, fn.__defaults__, closure)
+            f.__kwdefaults__ = fn.__kwdefaults__
+            try:
+                signal.setitimer(signal.ITIMER_REAL, FORK_SECONDS)
+                import random
+                random.seed(0)
+                value = rp.show(f(*args, **kw))
+                res = "ok:" + value + ":" + rp.show((args, kw))
+            except rp.Timeout:
+                res = "timeout"
+            except BaseException as e:
+                res = "exc:" + type(e).__name__
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            os.write(w, res.encode()[:200])
+        finally:
+            os._exit(0)
+    os.close(w)
+    data = b""
+    ready, _, _ = select.select([r], [], [], FORK_SECONDS + 3.0)
+    if ready:
+        data = os.read(r, 256)
+    os.close(r)
+    if not ready:
+        os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    return data.decode() or ("timeout" if not ready else "unusable:child")
 
 
 def _is_test_code(path):
@@ -343,6 +499,7 @@ def pytest_sessionfinish(session, exitstatus):
             "capture_failures": dict(sorted(_cap_fail.items())),
             "entry_failures": dict(sorted(_entry_fail.items())),
             "entry_use": {t: _entry_use[t] for t in tests if t in _entry_use},
+            "forks": {g: [[t, codes] for t, codes in v] for g, v in sorted(_forks.items())},
             "checks": {t: _checks[t] for t in tests if _checks.get(t)},
         }, f)
     with open(OUT + ".captures", "wb") as f:
