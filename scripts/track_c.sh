@@ -6,7 +6,7 @@ set -euo pipefail
 STORE=$1; DATA=$2; DATASET=$3; RUN=$4; GENS=$5; FIRST=${6:-0}
 MODEL=${MODEL:-var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf}
 MODEL_SHA=${MODEL_SHA:-509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c}
-SERVER=${SERVER:-/home/croyse/astrolabe-dlm/qwen4/build/bin/llama-server}
+SERVER=${SERVER:-$HOME/astrolabe-dlm/qwen4/build/bin/llama-server}
 C=(--store "$STORE" --data "$DATA" --dataset "$DATASET")
 for g in $(seq "$FIRST" $((GENS - 1))); do
   prior=(); props=()

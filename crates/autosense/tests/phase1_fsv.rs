@@ -227,13 +227,13 @@ fn split_assignment_matches_an_independent_implementation() {
 #[test]
 fn gpu_preflight_refuses_when_the_declared_need_does_not_fit() {
     use autosense::gpu::{parse, require_free};
-    // The aiwonder reading of 2026-12-09 23:53 host time (issue #2).
+    // A real shared-GPU reading from the build host, 2026-12-09 (process paths shortened).
     let shared = parse(
         "32607, 20130
 ",
         "480682, VLLM::EngineCore, 11350
 1721343, build/bin/llama-server, 7440
-2892355, /srv/verbatim/env/app/bin/python, 1320
+2892355, /srv/app/env/bin/python, 1320
 ",
     )
     .unwrap();

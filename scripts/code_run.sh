@@ -17,7 +17,7 @@ set -euo pipefail
 D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=${IMAGE:-autosense-code-oracle:v2}
 BIN=${BIN:-target/release}; STORE=${STORE_DIR:-$STORE}; C=(--store "$STORE" --data "$DATA" --dataset "$D")
 MODEL=${MODEL:-var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf}; MODEL_SHA=${MODEL_SHA:-509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c}
-SERVER=/home/croyse/astrolabe-dlm/qwen4/build/bin/llama-server
+SERVER=${SERVER:-$HOME/astrolabe-dlm/qwen4/build/bin/llama-server}  # llama.cpp server binary; override with SERVER=
 export HF_HOME=$PWD/var/hf HF_HUB_OFFLINE=1
 mkdir -p "$RUN"
 case "$1" in
