@@ -28,3 +28,5 @@ jobs:
       - run: pip install pytest==8.3.4
       - name: D23 use codes against known answers
         run: python scripts/check_reveal.py
+      - name: fork-at-entry replay against known answers
+        run: python scripts/check_fork.py

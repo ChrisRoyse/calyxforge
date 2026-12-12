@@ -61,7 +61,7 @@ def main():
         print(json.dumps(rep))
         sys.exit(1)
     rv = np.array([sum(tf.reveal_blocks(atoms[i][4], set(atoms[i][1]["tests"]) if atoms[i][0]["found"] and atoms[i][1].get("found") else set(),
-                                        len(atoms[i][1]["tests"]) if atoms[i][0]["found"] and atoms[i][1].get("found") else 0, entry.get(i)), []) if i in atoms else [0.0] * 30 for i in ids])
+                                        len(atoms[i][1]["tests"]) if atoms[i][0]["found"] and atoms[i][1].get("found") else 0, entry.get(i)), []) if i in atoms else [0.0] * 29 for i in ids])
     man = json.load(open(os.path.join(data, "manifest.json")))
     K = len(man["classes"])
     pos = man["classes"].index("pass")

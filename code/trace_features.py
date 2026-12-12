@@ -16,6 +16,8 @@ test source. Each block is aimed at one factor of the label:
                  later, stored, raised; and how many checks they run       -> pass/fail (RIPR "reveal")
   reveal_x_entry the same, joined call by call with the entry replay: of the reaching tests whose entry
                  call changed under the patch, how many checked that very value -> pass/fail, count
+  fork_replay    the fork-at-entry replay (Route 3): what changed when the patched function ran on the live
+                 arguments of calls whose arguments could not be pickled, and on how many tests
 """
 import hashlib
 import json
@@ -28,8 +30,8 @@ KINDS = ["same", "diff", "assert", "type", "key", "other", "timeout", "newly_ok"
 HASH_DIM = 32
 USES = ["discarded", "compared", "checked_later", "stored_used", "stored_unused", "raised", "other", "unwatched"]
 CHECKING = {"compared", "checked_later", "raised"}
-NAMES = ["fn_reach", "site_reach", "call_profile", "replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "test_set", "reveal", "reveal_x_entry"]
-REPLAY = {"replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "reveal_x_entry"}   # the blocks that run patched code (ruling D19, item 3)
+NAMES = ["fn_reach", "site_reach", "call_profile", "replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "test_set", "reveal", "reveal_x_entry", "fork_replay"]
+REPLAY = {"replay_kind", "replay_breadth", "entry_kind", "entry_breadth", "reveal_x_entry", "fork_replay"}   # the blocks that run patched code (ruling D19, item 3)
 
 
 def load(trace_dir):
@@ -42,7 +44,7 @@ def load(trace_dir):
             rv = json.load(open(rp)) if os.path.exists(rp) else None
             for fn in s["functions"]:
                 for i, site in fn["sites"].items():
-                    atoms[i] = (fn, site, s["tests"], s["package"], rv)
+                    atoms[i] = (fn, site, s["tests"], s["package"], rv, i)
     path = os.path.join(trace_dir, "replay.jsonl")
     if os.path.exists(path):
         for l in open(path):
@@ -59,6 +61,7 @@ def load(trace_dir):
 def blocks(entry, rep, ent=None):
     fn, site, tests, pkg, *more = entry
     rv = more[0] if more else None
+    mid = more[1] if len(more) > 1 else None
     out = {}
     n_suite = len(tests)
     n_f = len(fn.get("tests", [])) if fn["found"] else 0
@@ -108,7 +111,22 @@ def blocks(entry, rep, ent=None):
     norm = math.sqrt(sum(x * x for x in v))
     out["test_set"] = [x / norm if norm else 0.0 for x in v] + [float(norm == 0)]
     out["reveal"], out["reveal_x_entry"] = reveal_blocks(rv, reach, n_s, ent)
+    out["fork_replay"] = fork_block(rv, fn.get("group"), mid, n_s)
     return out
+
+
+def fork_block(rv, group, mid, n_s):
+    """Codes of this patch over the forked calls of its function (Route 3)."""
+    calls = ((rv or {}).get("forks") or {}).get(group) or []
+    use = [(t, c[mid]) for t, c in calls if mid in c and c[mid] != "unusable"]
+    n = len(use)
+    share = lambda k: sum(1 for _, c in use if c == k) / n if n else 0.0
+    tests = {t for t, _ in use}
+    moved = {t for t, c in use if c != "same"}
+    frac = len(moved) / len(tests) if tests else 0.0
+    est = frac * n_s
+    return [float(n > 0), L(n, 3.0), *[share(k) for k in KINDS], float(bool(moved)), float(n > 0 and len(moved) == len(tests)), frac, L(est),
+            float(0 < est < 1.5), float(1.5 <= est < 5.5), float(5.5 <= est < 20.5), float(est >= 20.5)]
 
 
 def reveal_blocks(rv, reach, n_s, ent):
