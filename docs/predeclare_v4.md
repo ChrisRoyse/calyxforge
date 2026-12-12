@@ -129,6 +129,16 @@ Forecasts are my probabilities, to be Brier-scored after the seal (judge J6).
 | F12 | the Ward guard evaluates on Arm 3a's served answers (is built, not refused) | 0.55 |
 | F13 | judge J4 agrees with every recomputed figure | 0.9 |
 | F14 | judge J5 returns ACCEPT on this predeclaration | 0.25 |
+| F15 | confseq's test (J4) also rejects at Arm 3a's certified threshold ("confirmed", §1) | 0.4 |
+
+J4 run on the v3 Arm 3a design probe (`var/study/j4_probe/`): every recomputed figure agrees; it fails as it
+should on a flipped label, a dropped row, a looser reported certificate and a changed coverage; on coin-flip
+labels confseq rejects nothing (p = 1). confseq's adaptive-Kelly test, at its default prior, is less powerful than
+the pipeline's aGRAPA here: p = 0.0064 at the strictest threshold and 0.0164 at the certified one (pipeline 0.0036,
+0.0089). On that run the certificate would read "not confirmed by a second test". Its settings are left at
+confseq's defaults; F15 is my forecast with that known. (A first version of J4 passed aKelly's signed bet to
+confseq's negative process unnegated, which bets the wrong way; it could never have confirmed anything. Found by
+this run, fixed in commit 6e40712.)
 
 Measured on v3 design data and reported here so the forecasts can be read against it: the rank-fused kernel
 graph made kernel-first worse for every panel (baseline 0.668 → 0.815, Arm 3a 0.734 → 0.898), so Route 5's
