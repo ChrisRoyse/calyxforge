@@ -22,8 +22,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # The untouched function never returns in a forked child, so every attempt times out and none is kept. The
         # attempts must still be counted and capped (v4: an uncounted attempt froze the test for seconds, over and over,
         # while a background thread filled the container's memory). Ten calls from one test: six attempts, no reading.
-        {"file": mod, "qualname": "stuck", "start": 18, "end": 21, "group": "stuck", "patches": [{"id": "same", "replacement": "def stuck(f, x):
-    return f(x)"}]},
+        {"file": mod, "qualname": "stuck", "start": 18, "end": 21, "group": "stuck", "patches": [{"id": "same", "replacement": "def stuck(f, x):\n    return f(x)"}]},
     ]
     tf = os.path.join(tmp, "targets.json")
     json.dump(targets, open(tf, "w"))
