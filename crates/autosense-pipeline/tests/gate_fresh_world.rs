@@ -178,3 +178,48 @@ fn redundancy_interval_counts_lineage_groups_not_rows() {
     assert!(r.spearman_abs.unwrap() < 0.6, "the point estimate is moderate");
     assert_eq!(r.verdict, "UNRESOLVED", "twenty groups cannot rule out rho above 0.6");
 }
+
+/// Why `known_zero:sin3` and `known_zero:rotation45` are not zero controls on the identity anchor.
+/// The anchor reads an instrument through the similarity of its rows. A function of the candidate
+/// carries no Shannon information beyond it, but sin(3a) has a similarity structure that is not a
+/// function of a's similarities, so the identity reader gains from it: on v3 it read 0.05-0.45 bits
+/// for about thirty candidates and never failed on the outcome anchor. Here: continuous per-function
+/// codes, the candidate is the code plus noise, and sin(3 * candidate) adds identity bits over it.
+#[test]
+fn a_nonlinear_function_of_the_candidate_adds_identity_bits_under_similarity_readings() {
+    let mut rng = ChaCha8Rng::seed_from_u64(91);
+    let (groups, per, dims) = (300usize, 4usize, 3usize);
+    let code: Vec<Vec<f64>> = (0..groups).map(|_| (0..dims).map(|_| rng.random::<f64>() * 2.0 - 1.0).collect()).collect();
+    let group: Vec<usize> = (0..groups * per).map(|i| i / per).collect();
+    let a = Mat::from_rows(&(0..groups * per).map(|i| code[i / per].iter().map(|c| c + 0.35 * (rng.random::<f64>() - 0.5)).collect()).collect::<Vec<_>>());
+    let s3 = Mat { rows: a.rows, cols: a.cols, data: a.data.iter().map(|v| (3.0 * v).sin()).collect() };
+    let half: Vec<usize> = (0..groups * per).filter(|i| group[*i] % 2 == 0).collect();
+    let other: Vec<usize> = (0..groups * per).filter(|i| group[*i] % 2 == 1).collect();
+    let (fit, eval) = (IdentitySide::leave_one_out(&half, &group).clustered(&group), IdentitySide::leave_one_out(&other, &group).clustered(&group));
+    let (f, e) = (fit.problem(&[&a, &s3]), eval.problem(&[&a, &s3]));
+    let (iv, _) = autosense_pipeline::anchors::identity_gain_checked(&f, &e, &[0], &[0, 1]).unwrap();
+    println!("identity gain of sin(3a) over a: {iv:?}");
+    assert!(iv.lower >= 0.05, "sin(3a) adds identity bits over a: it cannot be a zero control for this reader");
+}
+
+/// The same for `known_zero:rotation45`: (a + b) / sqrt(2) of a candidate and a seated instrument is a
+/// function of both, and its similarities are not a function of theirs.
+#[test]
+fn a_rotation_of_candidate_and_seated_adds_identity_bits_under_similarity_readings() {
+    let mut rng = ChaCha8Rng::seed_from_u64(92);
+    let (groups, per, dims) = (300usize, 4usize, 3usize);
+    let mk = |rng: &mut ChaCha8Rng| -> Vec<Vec<f64>> { (0..groups).map(|_| (0..dims).map(|_| rng.random::<f64>() * 2.0 - 1.0).collect()).collect() };
+    let (ca, cb) = (mk(&mut rng), mk(&mut rng));
+    let group: Vec<usize> = (0..groups * per).map(|i| i / per).collect();
+    let mut noisy = |c: &Vec<Vec<f64>>| Mat::from_rows(&(0..groups * per).map(|i| c[i / per].iter().map(|v| v + 0.6 * (rng.random::<f64>() - 0.5)).collect()).collect::<Vec<_>>());
+    let (a, b) = (noisy(&ca), noisy(&cb));
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let rot = Mat::from_rows(&(0..a.rows).map(|i| (0..dims).map(|j| r * (a.row(i)[j] + b.row(i)[j])).collect()).collect::<Vec<_>>());
+    let half: Vec<usize> = (0..groups * per).filter(|i| group[*i] % 2 == 0).collect();
+    let other: Vec<usize> = (0..groups * per).filter(|i| group[*i] % 2 == 1).collect();
+    let (fit, eval) = (IdentitySide::leave_one_out(&half, &group).clustered(&group), IdentitySide::leave_one_out(&other, &group).clustered(&group));
+    let (f, e) = (fit.problem(&[&b, &a, &rot]), eval.problem(&[&b, &a, &rot]));
+    let (iv, _) = autosense_pipeline::anchors::identity_gain_checked(&f, &e, &[0, 1], &[0, 1, 2]).unwrap();
+    println!("identity gain of the rotation over [b, a]: {iv:?}");
+    assert!(iv.lower >= 0.05, "the rotation adds identity bits: it cannot be a zero control for this reader");
+}

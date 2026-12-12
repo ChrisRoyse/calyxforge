@@ -33,6 +33,8 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Known-zero controls valid for a similarity reader (identity anchor), from 2026-12-12 (v4 on).
+pub const IDENTITY_KNOWN_ZEROS: [&str; 5] = ["known_zero:copy", "known_zero:negation", "known_zero:doubling", "known_zero:noise", "known_zero:discrete_noise"];
 pub const PLANTED_WEAK_D: f64 = 0.5;
 pub const PLANTED_STRONG_D: f64 = 2.0;
 /// A planted control must recover this share of its standalone value.
@@ -334,7 +336,15 @@ pub fn assay_identity(
     truth: PlantedTruth,
     seed: u64,
 ) -> Result<AnchorReport> {
-    let zeros = known_zero_blocks(cand, seated.first().map(|s| s.1), seed);
+    // The identity anchor reads instruments through row similarities. sin(3a) and the 45-degree
+    // rotation are functions of the conditioning set, but their similarities are not functions of its
+    // similarities, so this reader gains from them (tests a_nonlinear_function_... and a_rotation_...
+    // in gate_fresh_world.rs; on v3 they read 0.05-0.57 bits for about thirty candidates). They are zero
+    // controls for the outcome anchor only. Copy, negation, doubling and the two noises stay here.
+    let zeros: Vec<(String, Mat)> = known_zero_blocks(cand, seated.first().map(|s| s.1), seed)
+        .into_iter()
+        .filter(|(name, _)| IDENTITY_KNOWN_ZEROS.contains(&name.as_str()))
+        .collect();
     let lens = gaussian(cand.rows, cand.cols.max(8), seed ^ 0xA11CE);
     let mut mats: Vec<&Mat> = seated.iter().map(|s| s.1).collect();
     let p = mats.len();
