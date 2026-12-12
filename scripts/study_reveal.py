@@ -46,22 +46,35 @@ def main():
     for l in open(os.path.join(old, "entry_replay.jsonl")):
         r = json.loads(l)
         entry[r["id"]] = r
-    # The join is call by call: the captures must be the same calls in the same order.
-    mismatch = []
+    # The join is call by call: a test's codes are used only where its captured calls are the same calls, in the
+    # same order, as the captures the old entry replay ran on. Elsewhere that test counts as unwatched.
+    same_tests, all_tests, joined = 0, 0, {}
     for f in sorted(glob.glob(os.path.join(new, "*.entries.json"))):
+        pkg = os.path.basename(f)[:-len(".entries.json")]
         g = os.path.join(old, os.path.basename(f))
-        if not os.path.exists(g) or json.load(open(f)) != json.load(open(g)):
-            mismatch.append(os.path.basename(f))
+        newe, olde = json.load(open(f)), (json.load(open(g)) if os.path.exists(g) else {})
+        rvp = json.load(open(os.path.join(new, pkg + ".reveal.json")))
+        use = {}
+        for t, calls in olde.items():
+            all_tests += 1
+            if newe.get(t) == calls and len(rvp["entry_use"].get(t, [])) == len(calls):
+                same_tests += 1
+                use[t] = rvp["entry_use"][t]
+            else:
+                use[t] = ["unwatched"] * len(calls)
+        joined[pkg] = {"entry_use": use, "checks": rvp.get("checks", {})}
     ids = [l.strip() for l in open(os.path.join(sdir, "ids.txt"))]
     missing = [i for i in ids if i not in atoms]
-    rep = {"packages_with_different_entry_captures": mismatch, "atoms_without_new_trace": len(missing)}
-    if mismatch:
-        rep["refused"] = "the new trace captured different entry calls; the join would be wrong"
-        json.dump(rep, open(out, "w"), indent=1)
-        print(json.dumps(rep))
-        sys.exit(1)
-    rv = np.array([sum(tf.reveal_blocks(atoms[i][4], set(atoms[i][1]["tests"]) if atoms[i][0]["found"] and atoms[i][1].get("found") else set(),
-                                        len(atoms[i][1]["tests"]) if atoms[i][0]["found"] and atoms[i][1].get("found") else 0, entry.get(i)), []) if i in atoms else [0.0] * 29 for i in ids])
+    rep = {"tests_with_identical_entry_captures": same_tests, "tests_with_entry_captures": all_tests, "atoms_without_new_trace": len(missing)}
+
+    def feats(i):
+        fn, site, tests, pkg, rv, *_ = atoms[i]
+        ok = fn["found"] and site.get("found")
+        reach = set(site["tests"]) if ok else set()
+        a, _ = tf.reveal_blocks(rv, reach, len(reach), None)          # unpatched only: the new trace's own codes
+        _, b = tf.reveal_blocks(joined.get(pkg), reach, len(reach), entry.get(i))  # joined only where the calls match
+        return a + b
+    rv = np.array([feats(i) if i in atoms else [0.0] * 29 for i in ids])
     man = json.load(open(os.path.join(data, "manifest.json")))
     K = len(man["classes"])
     pos = man["classes"].index("pass")
