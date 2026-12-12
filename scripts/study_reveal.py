@@ -59,7 +59,7 @@ def main():
             all_tests += 1
             if newe.get(t) == calls and len(rvp["entry_use"].get(t, [])) == len(calls):
                 same_tests += 1
-                use[t] = rvp["entry_use"][t]
+                use[t] = rvp["entry_use"].get(t, [])  # a test with no captured calls has no codes
             else:
                 use[t] = ["unwatched"] * len(calls)
         joined[pkg] = {"entry_use": use, "checks": rvp.get("checks", {})}
