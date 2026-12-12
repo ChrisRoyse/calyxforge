@@ -70,6 +70,19 @@ v3's no-replay ablation is not repeated (it would spend shots on a question v3 a
 * On v3 design data (Design-Select as a stand-in for Eval-Certify, so optimistic): Arm 3a certifies 0.50
   coverage, Arm 3b 0.40, Arm 3a plus the Y_bin reader 0.60.
 
+## 4b. A control corrected before v4 data (Route 5, item 2)
+
+v3 lost dataflow, exec_diff and fn_reach to CONTROL_FAILED. The failing control was almost always
+`known_zero:sin3` (sometimes `known_zero:rotation45`) **on the identity anchor**, at 0.05–0.57 bits for about
+thirty candidates, and never on the outcome anchor. That is not instability. The identity anchor reads an
+instrument through row similarities; sin(3a) and the rotation are functions of the conditioning set, but
+their similarities are not functions of its similarities, so this reader gains from them. Two tests in
+`gate_fresh_world.rs` show it on planted data: sin(3a) adds 0.21 bits over a (99.9% interval 0.08–0.32); the
+rotation adds 0.13 (0.06–0.20) over its two inputs. From v4 on, the identity anchor's known-zero set is copy,
+negation, doubling, Gaussian noise and discrete noise; the outcome anchor keeps all seven. v3's verdicts are
+not re-read. The other failing control, `planted:weak:conditional`, is unchanged: it fails when the panel
+already explains the label, which is the gate admitting it cannot see a weak planted signal there.
+
 ## 5. Criteria and forecasts
 
 Forecasts are my probabilities, to be Brier-scored after the seal (judge J6).

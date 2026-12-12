@@ -68,8 +68,10 @@ def main():
     y_of = {json.loads(l)["id"]: json.loads(l)["y"] for l in open(os.path.join(data, "anchors.jsonl"))}
     row = {i: k for k, i in enumerate(ids)}
     X = np.hstack([np.fromfile(f, dtype=np.float32).reshape(len(ids), -1).astype(float) for f in sorted(glob.glob(os.path.join(sdir, "*.f32")))])
-    tr = [row[i] for i in json.load(open(ftr))["ids"] if i in row]
-    se = [row[i] for i in json.load(open(fse))["ids"] if i in row]
+    # Rows whose package the new trace covers; both readers are fitted and scored on exactly these.
+    tr = [row[i] for i in json.load(open(ftr))["ids"] if i in row and i in atoms]
+    se = [row[i] for i in json.load(open(fse))["ids"] if i in row and i in atoms]
+    rep["rows"] = {"train": len(tr), "select": len(se)}
     y = np.array([y_of[i] for i in ids])
     rep["reveal_dims"] = int(rv.shape[1])
     rep["reveal_nonzero_share_select"] = round(float((np.abs(rv[se]).sum(1) > 0).mean()), 4)
