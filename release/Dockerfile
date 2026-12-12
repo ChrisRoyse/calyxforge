@@ -8,11 +8,13 @@
 FROM rust:1.95.0-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends python3 clang libclang-dev cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
+# pipefail: a cargo test that fails to build or run must fail the image, not vanish into the pipe.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates crates
 RUN cargo build --release --locked --workspace --exclude autosense-kernel --exclude autosense-ward \
- && cargo test --release --locked --workspace --exclude autosense-kernel --exclude autosense-ward 2>&1 | grep -E "^test result|FAILED|panicked" | sort | uniq -c | tee /work/test_summary.txt \
- && ! grep -qE "FAILED|panicked" /work/test_summary.txt
+ && cargo test --release --locked --workspace --exclude autosense-kernel --exclude autosense-ward 2>&1 | tee /work/test_log.txt | grep -E "^test result|FAILED|panicked" | sort | uniq -c | tee /work/test_summary.txt \
+ && grep -q "test result" /work/test_summary.txt && ! grep -qE "FAILED|panicked" /work/test_summary.txt
 COPY reproduce.sh ./
 COPY scripts scripts
 COPY py py
