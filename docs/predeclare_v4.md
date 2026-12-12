@@ -218,13 +218,37 @@ gate (α_adj = 0.001, interval must exclude zero) to admit them.
 | J1 upstream test suites, run in the image | package authors | every label |
 | J2 drand round R | League of Entropy | I chose the sealed functions |
 | J3 GitHub Actions: tests, planted faults in the tier, known answers for reveal and fork replay | GitHub runs it; I wrote the tests | it only passes on my machine |
-| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; every p-value of the sequence recomputed exactly (the reading order and aGRAPA without replacement written again in Python from the definitions; relative tolerance 1e-9); Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets and its own without-replacement form (`N`), on the same statistic (it does not recompute the pipeline's aGRAPA p-value; it is a second valid test of the same hypothesis, with the consequence fixed in §1) | method authors' code (scipy, confseq); the script by me | a recomputed figure disagrees: the pipeline's arithmetic is wrong. The second test not rejecting: the unlock rests on one test only |
+| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; every p-value of the sequence recomputed exactly (the reading order and aGRAPA without replacement written again in Python from the definitions; relative tolerance 1e-9); Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets and its own without-replacement form (`N`), on the same statistic (a second valid test of the same hypothesis, with the consequence fixed in §1; the pipeline's own p-values are recomputed separately, above) | method authors' code (scipy, confseq); the script by me | a recomputed figure disagrees: the pipeline's arithmetic is wrong. The second test not rejecting: the unlock rests on one test only |
 | J5 `scripts/judge_review.py`: Qwen4-35B, a model I did not train, with a fixed adversarial brief **that I wrote**, on this document and on the final report, verbatim | the model by Alibaba; the brief by me | leakage, moved goalposts, unsupported claims |
 | J6 these forecasts, Brier-scored | the calendar | my story after the fact |
 
 Not confirmed by anyone: a human other than me re-running `reproduce.sh`. J4's second test shares the
 statistic with the pipeline's, so it checks the bets, not the statistic; the statistic's validity rests on the
 argument in §4 and on level tests I wrote.
+
+### 6.1 What J5 raised that this document does not change
+
+J5 reviewed five drafts (`var/review/draft/`, `var/review/predeclaration/`, verbatim). Each verdict was
+REVISE; nothing it raised was leakage it could point to. Changes made from its notes: F7 filled; the
+fixed-sequence argument; the grid as candidates; J4's consequence; what the new senses read and may not; the
+validity argument rebuilt on the drand-seeded split as a draw without replacement; the bootstrap pinned and
+its limits stated; "verified" also requiring the finite-sample test; the drand rule shown against the live
+chain; single-split results labelled. What stays, and why:
+* **The narrowed identity controls (§4b).** A goalpost risk, disclosed; the outcome anchor is untouched and
+  the report lists every sense admitted only because of it.
+* **Procedure changes made on v3 design data.** Disclosed, each in a commit, all before any v4 cohort, split
+  or label existed. v3 shares no package with v4.
+* **The reveal senses approach the label's mechanism.** Computing the answer from execution is the aim;
+  they never see a test verdict on a mutant. Whether that is leakage is a question for J5 on the final
+  report, which will carry the senses' admitted bits.
+* **No independent check that the statistic is valid** (J5's one high-severity note on the last draft). J4
+  checks arithmetic and runs a second valid test on the same statistic; the statistic's validity rests on the
+  argument in §4, which J5 read without finding a flaw in it, and on level tests I wrote. This stays open.
+* **The 52-package bootstrap** is coarse at α = 0.001; it is reported, never the criterion.
+* **The confirmation at α = 0.01 versus verification at 0.001**: the confirmation is about the calibration
+  (on Eval-Certify, at the calibration's level); verification is about the sealed rows. They answer different
+  questions, so different levels are expected.
+* **The brief J5 works from is mine.**
 
 ## 7. What v4 does not claim
 
