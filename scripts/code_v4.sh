@@ -26,6 +26,9 @@ build-from-trace)   # the rest of build, after a trace stage that stopped (2026-
   # tqdm: with fork replay its suite times out; without, 2 of 159 tests fail under the tracer and the cap (1%) allows 1.
   # The cap stays. tqdm's 498 rows read as functions the tracer did not find (#3, D25).
   export NO_TRACE_OK=tqdm
+  # sqlitedict: its suite passed under fork replay in the full run and failed in the determinism probe's repeat
+  # (test_cancel_iterate; the package runs a background thread). Same rule as the other four: traced without fork replay.
+  export NO_FORK=sqlitedict
   $S trace; $S baseline ;;
 arm3a)
   MAX_SHOTS=18 $S sleep a ;;

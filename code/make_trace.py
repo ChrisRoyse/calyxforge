@@ -132,7 +132,7 @@ def stage_trace(args):
         if prior is not None:
             modes = [] if prior.get("trace_refused") else [bool(prior.get("fork_replay"))]
         else:
-            modes = [True, False] if args.fork_replay else [False]
+            modes = [True, False] if args.fork_replay and pkg not in args.no_fork else [False]
         refused = [prior["trace_refused"]] if prior is not None and prior.get("trace_refused") else []
         why = refused[0] if refused else None
         for fork in modes:
@@ -295,6 +295,7 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--untraced-from", help="a trace directory whose lists of untraced tests are to be reused (the determinism probe)")
     ap.add_argument("--fork-replay", action="store_true", help="give the tracer each function's patches, for fork-at-entry replay where arguments cannot be pickled")
+    ap.add_argument("--no-fork", nargs="*", default=[], help="packages traced without fork replay from the start (a suite seen to fail under it on a repeat run)")
     ap.add_argument("--no-trace-ok", nargs="*", default=[], help="packages that may be recorded as having no accepted trace (their functions read as not found) instead of stopping the stage")
     ap.add_argument("--trace-cohort", help="a cohort directory: --stage trace traces every function it holds for the packages in --data (the determinism probe)")
     args = ap.parse_args()
