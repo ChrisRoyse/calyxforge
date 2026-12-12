@@ -91,6 +91,11 @@ pub struct AnchorReport {
     /// does not transfer to held-out groups is a key fingerprint.
     pub train_fit_bits: Option<f64>,
     pub fingerprint_detected: bool,
+    /// Identity anchor only: known-zero controls measured and reported but not used for the verdict
+    /// (sin3, rotation45; predeclaration v4 section 4b). A sense admitted while one of these fails would
+    /// have been refused under v3's control set, and the report says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_only_controls: Vec<Control>,
 }
 
 /// Standalone information of the planted controls on this anchor, from an
@@ -292,6 +297,7 @@ pub fn assay_outcome(
         verdict,
         reason,
         unconverged_fits: unconverged,
+        reported_only_controls: Vec::new(),
     })
 }
 
@@ -341,16 +347,15 @@ pub fn assay_identity(
     // similarities, so this reader gains from them (tests a_nonlinear_function_... and a_rotation_...
     // in gate_fresh_world.rs; on v3 they read 0.05-0.57 bits for about thirty candidates). They are zero
     // controls for the outcome anchor only. Copy, negation, doubling and the two noises stay here.
-    let zeros: Vec<(String, Mat)> = known_zero_blocks(cand, seated.first().map(|s| s.1), seed)
-        .into_iter()
-        .filter(|(name, _)| IDENTITY_KNOWN_ZEROS.contains(&name.as_str()))
-        .collect();
+    let (zeros, dropped): (Vec<(String, Mat)>, Vec<(String, Mat)>) =
+        known_zero_blocks(cand, seated.first().map(|s| s.1), seed).into_iter().partition(|(name, _)| IDENTITY_KNOWN_ZEROS.contains(&name.as_str()));
     let lens = gaussian(cand.rows, cand.cols.max(8), seed ^ 0xA11CE);
     let mut mats: Vec<&Mat> = seated.iter().map(|s| s.1).collect();
     let p = mats.len();
     mats.push(cand);
     mats.extend(zeros.iter().map(|z| &z.1));
     mats.push(&lens);
+    mats.extend(dropped.iter().map(|z| &z.1));
     let (mut f, mut e) = (fit.problem(&mats), eval.problem(&mats));
     let base: Vec<usize> = (0..p).collect();
     let with_c: Vec<usize> = (0..=p).collect();
@@ -369,6 +374,13 @@ pub fn assay_identity(
     }
     let lens_ix = p + 1 + zeros.len();
     controls.push(control("random_lens", Expect::Zero, None, &measure(&f, &e, &[], &[lens_ix])?));
+    let mut reported_only = Vec::new();
+    for (z, (name, _)) in dropped.iter().enumerate() {
+        let mut joint = with_c.clone();
+        joint.push(lens_ix + 1 + z);
+        // Not through `measure`: an unconverged fit here must not change the verdict either.
+        reported_only.push(control(name, Expect::Zero, None, &identity_gain_checked(&f, &e, &with_c, &joint)?.0));
+    }
     controls.push(control("label_permutation", Expect::Zero, None, &measure(&shuffled_truth(&f, seed ^ 0xBEEF), &shuffled_truth(&e, seed ^ 0xFEED), &[], &[p])?));
     for (label, d, t) in [("weak", PLANTED_WEAK_D, truth.weak_bits), ("strong", PLANTED_STRONG_D, truth.strong_bits)] {
         f.sims.push(planted_sims(fit, d, seed ^ d.to_bits()));
@@ -393,5 +405,6 @@ pub fn assay_identity(
         verdict,
         reason,
         unconverged_fits: unconverged,
+        reported_only_controls: reported_only,
     })
 }

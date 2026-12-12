@@ -105,6 +105,12 @@ fn identity_gate_seats_five_constants_and_rejects_the_rest() {
         let r = assay_identity(&fit, &eval, &seated, names[j], &w.consts[j], IDENTITY_TRUTH, 2).unwrap();
         println!("{}", serde_json::to_string(&r).unwrap());
         assert_eq!(r.verdict, Verdict::Admitted, "{}: {}", names[j], r.reason);
+        // sin3 and rotation45 are measured and reported beside the verdict, never inside it.
+        let mut dropped: Vec<&str> = r.reported_only_controls.iter().map(|c| c.name.as_str()).collect();
+        dropped.sort_unstable();
+        // rotation45 exists when there is a seated reading or the candidate has two columns.
+        assert!(dropped.contains(&"known_zero:sin3") && dropped.iter().all(|n| ["known_zero:sin3", "known_zero:rotation45"].contains(n)), "{}: {dropped:?}", names[j]);
+        assert!(r.controls.iter().all(|c| !c.name.contains("sin3") && !c.name.contains("rotation45")));
         seated.push((names[j], &w.consts[j]));
     }
     let copy = assay_identity(&fit, &eval, &seated, "copy of k1", &w.consts[0], IDENTITY_TRUTH, 3).unwrap();

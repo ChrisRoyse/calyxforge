@@ -14,7 +14,10 @@ tier on the decision anchor Y_bin (pass / does not pass):
   ≤ 0.05 among served queries, with served coverage ≥ 0.40, for a grounded panel of ≥ 5 admitted senses.
 * **Verified**: on Sealed-Final, opened once, the same predictor and threshold serve ≥ 0.40 of queries and
   the cluster-bootstrap upper bound (α = 0.001, functions resampled) on risk among served is ≤ 0.05.
-  Splits are by function, so all 52 packages appear in every split; the population this holds for is
+  The bootstrap is pinned in code (`autosense_assay::boot::cluster_bootstrap` via `anchors::interval`):
+  percentile, 20,000 resamples of the served functions with replacement, ChaCha8 seed 0x5EED_B007, statistic
+  Σ wrong / Σ served over the resampled functions, upper bound = order statistic 19,979 (0-based) of the sorted
+  20,000. J4 re-implements it in numpy with its own random stream and must agree within 0.005. Splits are by function, so all 52 packages appear in every split; the population this holds for is
   functions of these 52 packages. A bootstrap resampling packages instead (52 clusters) is reported beside it
   and is not the criterion; if its upper bound exceeds 0.05 the report says so in the headline.
 * **Confirmed by J4** (§6): the claim "unlocked and verified" is stated without qualification only if
@@ -40,7 +43,9 @@ reported for every arm and is expected to refuse. v3's refusal stands unchanged.
 1. This document is committed and pushed. Its commit SHA is posted in a comment on #3.
 2. Let T be that comment's `created_at`, set by GitHub. Let R be the first round of the drand **default**
    chain (`8990e7a9…b2ce`, period 30 s, genesis 1595431050) whose round time is ≥ T + 600 s:
-   `R = ceil((T + 600 − 1595431050) / 30) + 1`.
+   `R = ceil((T + 600 − 1595431050) / 30) + 1`. (drand's round 1 is at genesis, so round R is emitted at
+   genesis + 30·(R − 1); hence the + 1. Checked against the live chain on 2026-12-12: latest round 6,721,498 at
+   unix time 1,797,075,989, which the rule gives.)
 3. `SEAL_SEED = "mejepa-code.v4|drand-default|<R>|<randomness of round R>"`, read from two relays
    (api.drand.sh and drand.cloudflare.com), which must agree. R, the randomness and both responses go into #3
    before the seal is taken. Anyone can refetch round R.
@@ -70,6 +75,14 @@ What the three new senses read (none reads a test verdict, an expected value, an
   differs, then exits without returning to the test. The test's assertions never run on a mutant there.
 Labels come only from the oracle's separate full mutant runs (J1).
 
+The boundary, stated plainly: senses may read the untouched code and its tests' source and execution, and may
+run a mutant's **body** on captured arguments. They may not run a test's assertions on a mutant, read whether
+any test passed or failed on a mutant, or read an anchor or a split. "Expects a raise" is read from the test's
+own code on the untouched run (a `pytest.raises` block around the call), not from any mutant run. Combining
+"the mutant's value differs at this call" with "the test compares this value" does approach the label's
+mechanism. That is the intended route to sufficiency (computing the answer, not reading it), and it is why the
+label is set by J1's full run, which these senses never see.
+
 ## 4. The D22 calibration, exactly
 
 * Predictor: the panel's linear stack (the assay's own reader) on Y_bin, fitted on Design-Train + Design-Select.
@@ -81,6 +94,17 @@ Labels come only from the oracle's separate full mutant runs (J1).
 * Test: for each threshold in order, H0 "row-weighted risk among served ≥ 0.05". Statistic per function:
   `(wrong_served − 0.05·served + 0.05·8) / (1.05·8)` in [0, 1]; aGRAPA betting test (Waudby-Smith & Ramdas 2023)
   over functions in a seeded order (seed 0xD22); p = 1 / max capital. Level α = 0.01 = 10 shots × 0.001.
+  Why this is a valid test. Write r = 0.05, M = 8, and for a function g, w_g wrong served rows and s_g served
+  rows (0 ≤ w_g ≤ s_g ≤ M, enforced). u_g = (w_g − r·s_g + r·M) / ((1 + r)·M) lies in [0, 1/(1+r)]. The
+  hypothesis is about the population of functions drawn like these: row-weighted risk E[w]/E[s] ≥ r, which is
+  E[w − r·s] ≥ 0, which is E[u] ≥ m with m = r/(1+r). The +r·M term is the shift that makes u nonnegative, not
+  a bias: it adds the same constant to u and to m. Eval-Certify functions are assigned by a hash of the function
+  name, so they are an i.i.d.-like draw, and are visited in a random order fixed by the seed. Each bet is λ_t ≥ 0
+  on "the mean is below m", chosen from earlier functions only, with λ_t ≤ 0.9/(1 − m); so each factor
+  1 − λ_t(u_t − m) is positive, with conditional expectation ≤ 1 under H0. The capital is a nonnegative
+  supermartingale, and Ville's inequality gives P(max capital ≥ 1/α) ≤ α. Tested in
+  `crates/autosense/src/selective.rs`: rejection rate at or below α under a clustered null and a row-level null,
+  and above it when rows are wrongly treated as independent.
   Fixed-sequence: the certified threshold is the last rejected before the first that is not. Testing
   hypotheses in an order fixed in advance, each at the full α and stopping at the first non-rejection,
   controls the family-wise error at α (Bauer 1991; the Learn-then-Test fixed-sequence procedure, Angelopoulos
@@ -106,7 +130,9 @@ their similarities are not functions of its similarities, so this reader gains f
 `gate_fresh_world.rs` show it on planted data: sin(3a) adds 0.21 bits over a (99.9% interval 0.08–0.32); the
 rotation adds 0.13 (0.06–0.20) over its two inputs. From v4 on, the identity anchor's known-zero set is copy,
 negation, doubling, Gaussian noise and discrete noise; the outcome anchor keeps all seven. v3's verdicts are
-not re-read. The other failing control, `planted:weak:conditional`, is unchanged: it fails when the panel
+not re-read. This narrows the identity anchor's controls after seeing them fail on v3, on evidence from my own
+tests (a goalpost risk J5 flagged on the draft); the outcome anchor's seven controls are untouched, and the
+v4 report lists every sense the identity anchor admits only because sin3 or rotation45 was dropped. The other failing control, `planted:weak:conditional`, is unchanged: it fails when the panel
 already explains the label, which is the gate admitting it cannot see a weak planted signal there.
 
 ## 5. Criteria and forecasts
@@ -141,8 +167,9 @@ confseq's negative process unnegated, which bets the wrong way; it could never h
 this run, fixed in commit 6e40712.)
 
 Measured on v3 design data and reported here so the forecasts can be read against it: the rank-fused kernel
-graph made kernel-first worse for every panel (baseline 0.668 → 0.815, Arm 3a 0.734 → 0.898), so Route 5's
-kernel hypothesis is falsified there; the concatenated graph stays the measure, rank-fused is reported beside it.
+graph made kernel-first worse for every panel (baseline 0.668 → 0.815, Arm 3a 0.734 → 0.898; point values on
+one design split, no interval), so Route 5's kernel hypothesis has no support there; the concatenated graph
+stays the measure, rank-fused is reported beside it.
 
 F7 is set from `scripts/study_reveal.py` on v3 design data (`var/study/reveal_gain_41.json`; a fresh unpatched
 trace of all 42 v3 packages, joined to the old entry replay for 15,545 of 15,929 tests whose captured calls are
@@ -162,7 +189,9 @@ gate (α_adj = 0.001, interval must exclude zero) to admit them.
 | J5 `scripts/judge_review.py`: Qwen4-35B, a model I did not train, with a fixed adversarial brief, on this document and on the final report, verbatim | Alibaba | leakage, moved goalposts, unsupported claims |
 | J6 these forecasts, Brier-scored | the calendar | my story after the fact |
 
-Not confirmed by anyone: a human other than me re-running `reproduce.sh`.
+Not confirmed by anyone: a human other than me re-running `reproduce.sh`. J4's second test shares the
+statistic with the pipeline's, so it checks the bets, not the statistic; the statistic's validity rests on the
+argument in §4 and on level tests I wrote.
 
 ## 7. What v4 does not claim
 
