@@ -153,13 +153,18 @@ pub fn evaluate(cb: &Cohort, cands: &[Cand], cert: &SelectiveCertificate, train:
     let post: Vec<f64> = served.iter().flat_map(|i| [1.0 - p[*i], p[*i]]).collect();
     let ys: Vec<usize> = served.iter().map(|i| y[*i]).collect();
     let region = binary_readout(&post, 2, &ys, &g, 1).unwrap_or_else(|e| json!({ "refusal": e }));
-    let verified = coverage >= MIN_COVERAGE && risk.upper <= SERVED_RISK;
+    let verified = sealed_verified(coverage, &risk);
     let refused = conf.len() - served.len();
     Ok((json!({ "status": "evaluated", "threshold": cert.threshold, "rows": conf.len(), "served": served.len(), "refused": refused, "coverage": coverage,
         "risk_served": risk, "one_row_per_function": one_per_function(&conf, &wrong, &groups, cert.threshold, risk.alpha),
         "served_region_bits": region, "unconverged_fits": unconverged,
         "refusal_for_unserved": { "code": "ERR_INSUFFICIENT_BITS", "message": format!("confidence below the certified threshold {:.6}; the panel is not certified sufficient for this query", cert.threshold) },
         "verified": verified, "criteria": { "coverage_at_least": MIN_COVERAGE, "risk_upper_at_most": SERVED_RISK }, "rows_jsonl": row_file }), answers))
+}
+
+/// D22's sealed confirmation: enough served, and the served risk's upper bound (not its mean) at most the ceiling.
+pub fn sealed_verified(coverage: f64, risk: &autosense_assay::boot::Interval) -> bool {
+    coverage >= MIN_COVERAGE && risk.upper <= SERVED_RISK
 }
 
 /// The calibration level for D22.

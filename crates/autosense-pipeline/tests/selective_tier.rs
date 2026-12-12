@@ -69,3 +69,13 @@ fn labels_that_carry_nothing_certify_nothing() {
     let (report, cert) = calibrate(&c, &k, &grid, train(&c), c.rows(Split::EvalCertify), calibration_alpha()).unwrap();
     assert!(cert.is_none(), "{report}");
 }
+
+#[test]
+fn the_sealed_confirmation_reads_the_upper_bound_not_the_mean() {
+    use autosense_assay::boot::Interval;
+    use autosense_pipeline::selective_tier::sealed_verified;
+    let iv = |mean: f64, upper: f64| Interval { mean, lower: 0.0, upper, alpha: 0.001, n_boot: 20000, clusters: 400, rows: 2000 };
+    assert!(sealed_verified(0.5, &iv(0.02, 0.04)));
+    assert!(!sealed_verified(0.5, &iv(0.03, 0.06)), "a mean under the ceiling with an upper bound over it is not confirmed");
+    assert!(!sealed_verified(0.39, &iv(0.01, 0.02)), "too little served");
+}

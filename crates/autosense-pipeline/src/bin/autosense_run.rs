@@ -158,6 +158,9 @@ enum Cmd {
         accept_error_ceiling: Option<f64>,
         #[arg(long)]
         report: PathBuf,
+        /// Arms whose ledger D22 certificate is applied (on Eval-Certify: a rehearsal, not a result).
+        #[arg(long, value_delimiter = ',')]
+        selective: Vec<String>,
     },
     /// D22 on design splits only: the threshold grid, then the sequence tested on
     /// Design-Select with the predictor fitted on Design-Train. Spends no shot.
@@ -231,6 +234,9 @@ enum Cmd {
         /// Which eligible candidate the Design-Select screen seats next.
         #[arg(long, value_enum, default_value = "strongest-first")]
         order: ScreenOrder,
+        /// Certify at most this many candidates (screen order); the rest are reported uncertified.
+        #[arg(long)]
+        max_shots: Option<usize>,
     },
 }
 
@@ -312,7 +318,7 @@ fn readings(sources: &[Source], c: &Cohort, base: &Path) -> Result<Vec<Cand>> {
     sources.iter().map(|s| Ok(Cand { reading: s.reading(c, base)?, source: s.clone() })).collect()
 }
 
-fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &Path, report_path: &Path, screen_order: ScreenOrder) -> Result<Value> {
+fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &Path, report_path: &Path, screen_order: ScreenOrder, max_shots: Option<usize>) -> Result<Value> {
     let store = Store::open_rw(&common.store)?;
     let ledger = Ledger::new(&store);
     let panel_base = panel_path.parent().unwrap_or(Path::new("."));
@@ -348,7 +354,15 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
     };
     let mut order: Vec<(usize, usize)> = screen_rows.iter().enumerate().filter_map(|(i, r)| r.order.map(|o| (o, i))).collect();
     order.sort();
-    let order: Vec<usize> = order.into_iter().map(|(_, i)| i).collect();
+    let mut order: Vec<usize> = order.into_iter().map(|(_, i)| i).collect();
+    // A predeclared share of the shot budget: candidates past it, in screen order, are not certified.
+    let uncertified: Vec<String> = match max_shots {
+        Some(n) if order.len() > n => order.split_off(n).iter().map(|i| screen_rows[*i].name.clone()).collect(),
+        _ => Vec::new(),
+    };
+    if !uncertified.is_empty() {
+        ledger.append(EntryKind::Note, "shot-cap", json!({ "max_shots": max_shots, "left_uncertified": uncertified }))?;
+    }
 
     // Certification, as the Certifier.
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
@@ -629,7 +643,7 @@ fn verify_fsv(common: &Common, run: &Path) -> Result<Value> {
     Ok(body)
 }
 
-fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &Path) -> Result<Value> {
+fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &Path, selective: &[String]) -> Result<Value> {
     let store = Store::open_ro(&common.store)?;
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Certifier, &[Split::DesignTrain, Split::DesignSelect, Split::EvalCertify])?;
     let mut scored = parse_arms(arms)?
@@ -637,6 +651,8 @@ fn dry_run_arms(common: &Common, arms: &[String], accept: Option<f64>, report: &
         .map(|a| autosense_pipeline::sealed_test::score_panel_arm_full(&c, a, &[Split::DesignTrain, Split::DesignSelect], Split::DesignSelect, Split::EvalCertify, accept))
         .collect::<Result<Vec<_>>>()?;
     attach_gates(&c, &common.dataset, &mut scored, &c.rows(Split::EvalCertify), None);
+    // The tier on Eval-Certify, the split it was calibrated on: a rehearsal of the sealed code path, not a result.
+    attach_selective(common, &Ledger::new(&store), &c, &mut scored, selective, &c.rows(Split::EvalCertify), None)?;
     let results: Vec<_> = scored.into_iter().map(|s| s.result).collect();
     let body = json!({ "status": "dry-run", "split": "eval-certify", "arms": results });
     std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
@@ -1040,7 +1056,7 @@ fn main() -> ExitCode {
         Cmd::MineCollisions { common, panel, split, keep, out } => mine_collisions(&common, &panel, &split, keep, &out),
         Cmd::DescribeInputs { common } => describe_inputs(&common),
         Cmd::ImportLlm { common, raw, out, generation, model_sha256, prompt_sha256 } => import_llm(&common, &raw, &out, generation, &model_sha256, &prompt_sha256),
-        Cmd::DryRunArms { common, arms, accept_error_ceiling, report } => dry_run_arms(&common, &arms, accept_error_ceiling, &report),
+        Cmd::DryRunArms { common, arms, accept_error_ceiling, report, selective } => dry_run_arms(&common, &arms, accept_error_ceiling, &report, &selective),
         Cmd::SelectiveProbe { common, arm, report } => selective_probe(&common, &arm, &report),
         Cmd::SelectiveCalibrate { common, arm, report } => selective_calibrate(&common, &arm, &report),
         Cmd::OpenSealedTest { common, arms, arm1_cmd, accept_error_ceiling, out, confirm_single_use, no_runtime_gate, selective } => {
@@ -1049,7 +1065,7 @@ fn main() -> ExitCode {
         Cmd::ScorePostSeal { common, arm, predictions, report } => score_post_seal(&common, &arm, &predictions, &report),
         Cmd::GateProbe { common, arm, report } => gate_probe(&common, &arm, &report),
         Cmd::VerifyFsv { common, run } => verify_fsv(&common, &run),
-        Cmd::AssaySleep { common, proposals, panel, planted_truth, report, order } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report, order),
+        Cmd::AssaySleep { common, proposals, panel, planted_truth, report, order, max_shots } => assay_sleep(&common, &proposals, &panel, &planted_truth, &report, order, max_shots),
     };
     match out {
         Ok(v) => {

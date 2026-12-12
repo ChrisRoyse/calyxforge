@@ -23,6 +23,6 @@ run $G 's|    if c.coverage < MIN_COVERAGE {|    if c.coverage < 0.0 {|' -p auto
 run $G 's|c.p_value <= c.alpha)|c.p_value <= 1.0)|' -p autosense --lib train_gate
 run $G 's|    if admitted_senses < MIN_SENSES {|    if admitted_senses < 1 {|' -p autosense --lib train_gate
 P=(-p autosense-pipeline --test selective_tier)
-run $T 's|let verified = coverage >= MIN_COVERAGE \&\& risk.upper <= SERVED_RISK;|let verified = coverage >= MIN_COVERAGE \&\& risk.mean <= SERVED_RISK;|' "${P[@]}"
-run $T 's|(conf\[\*i\] >= cert.threshold).then(|| usize::from(p\[i\] >= 0.5)))|true.then(|| usize::from(p[i] >= 0.5)))|' "${P[@]}"
+run $T 's|    coverage >= MIN_COVERAGE \&\& risk.upper <= SERVED_RISK|    coverage >= MIN_COVERAGE \&\& risk.mean <= SERVED_RISK|' "${P[@]}"
+run $T 's#(conf\[\*i\] >= cert.threshold).then(#true.then(#' "${P[@]}"
 run $T 's|let cert = fixed_sequence(&pv, alpha)|let cert = fixed_sequence(\&pv, 1.0)|' "${P[@]}"
