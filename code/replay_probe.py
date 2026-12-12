@@ -37,6 +37,9 @@ def show(out):
     return hashlib.sha256(re.sub(r"0x[0-9a-fA-F]+", "0x", text)[:4000].encode()).hexdigest()[:10]
 
 
+LOOKUP_MAX = 64   # objects visited under one name before the lookup gives up (decorator chains are a handful deep)
+
+
 def raw_function(mod, qualname):
     """The plain function object whose code is `qualname`, under any decorator."""
     obj = mod
@@ -49,6 +52,8 @@ def raw_function(mod, qualname):
         c = todo.pop()
         if c is None or id(c) in seen:
             continue
+        if len(seen) >= LOOKUP_MAX:   # a Mock answers every attribute with a new Mock: such a chain has no function under it
+            return None
         seen.add(id(c))
         code = getattr(c, "__code__", None)
         if code is not None and getattr(code, "co_qualname", None) == qualname:
