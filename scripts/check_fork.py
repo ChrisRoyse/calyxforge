@@ -19,15 +19,24 @@ with tempfile.TemporaryDirectory() as tmp:
             {"id": "same", "replacement": "    def run(self, x):\n        return self.f(x) * 2"},
             {"id": "diff", "replacement": "    def run(self, x):\n        return self.f(x) * 3"},
             {"id": "raise", "replacement": "    def run(self, x):\n        return self.f(x) * None"}]},
+        # The untouched function never returns in a forked child, so every attempt times out and none is kept. The
+        # attempts must still be counted and capped (v4: an uncounted attempt froze the test for seconds, over and over,
+        # while a background thread filled the container's memory). Ten calls from one test: six attempts, no reading.
+        {"file": mod, "qualname": "stuck", "start": 18, "end": 21, "group": "stuck", "patches": [{"id": "same", "replacement": "def stuck(f, x):
+    return f(x)"}]},
     ]
     tf = os.path.join(tmp, "targets.json")
     json.dump(targets, open(tf, "w"))
     out = os.path.join(tmp, "out.json")
     env = dict(os.environ, TRACE_ROOT=pkg + "/", TRACE_OUT=out, TRACE_TARGETS=tf, PYTHONPATH=os.pathsep.join([os.path.join(HERE, "..", "code"), pkg]), PYTHONHASHSEED="0")
     p = subprocess.run([sys.executable, "-m", "pytest", "tests", "-q", "-p", "trace_plugin", "-p", "no:cacheprovider"], cwd=pkg, env=env, capture_output=True, text=True)
-    forks = json.load(open(out))["forks"]
+    written = json.load(open(out))
+    forks = written["forks"]
 got = {g: (v[0][1] if v else None) for g, v in forks.items()}
 bad = {g: (got.get(g), w) for g, w in WANT.items() if got.get(g) != w}
+tries = written.get("fork_tries", {}).get("stuck")
+if tries != 6 or forks.get("stuck"):
+    bad["stuck_attempts"] = ([tries, forks.get("stuck")], [6, None])
 # A test may replace the traced function with a Mock. Every attribute read on a Mock makes a new Mock, so a lookup that
 # follows attributes without a bound never ends and takes all the memory it is given (v4: the container was killed at 3 GB).
 # Known answer: the lookup returns None, inside a 1 GiB address-space limit and 20 seconds.

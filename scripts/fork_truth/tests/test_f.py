@@ -1,4 +1,4 @@
-from fpkg import apply, Box
+from fpkg import apply, Box, stuck
 
 
 def test_apply():
@@ -7,3 +7,8 @@ def test_apply():
 
 def test_box():
     assert Box(lambda v: v - 1).run(5) == 8
+
+
+def test_stuck():
+    for i in range(10):
+        assert stuck(lambda v: v, i) == i
