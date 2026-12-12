@@ -12,6 +12,8 @@
 set -euo pipefail
 # Environment: DS (dataset name), RAWDIR (raw oracle record), PKG_ARGS (e.g. "--only a b" or "--exclude a b"),
 # IMAGE, MODEL, MODEL_SHA, LLM_MIB, LLM_CTX (proposer), PANEL and REPORT (sleep: where the panel and its report go).
+# v4 knobs (each defaults to the v3 behaviour): SEAL_SEED, MAX_PER_FUNCTION, FORK_REPLAY=1, MAX_SHOTS (per sleep),
+# KB (kernel+ward binary), KERNEL_GRAPHS, ARM1_PARALLEL, SELECTIVE (arms with a D22 calibration).
 D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=${IMAGE:-autosense-code-oracle:v2}
 BIN=${BIN:-target/release}; STORE=${STORE_DIR:-$STORE}; C=(--store "$STORE" --data "$DATA" --dataset "$D")
 MODEL=${MODEL:-var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf}; MODEL_SHA=${MODEL_SHA:-509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c}
@@ -21,8 +23,8 @@ mkdir -p "$RUN"
 case "$1" in
 cohort)
   $BIN/autosense audit-oracle --store "$STORE" --dataset "$D" --runs "$RAW" --docker-repeats 3 --mutation-check --out "$RUN/oracle_audits.jsonl" | tee "$RUN/oracle_audit.json"; echo
-  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D" ${PKG_ARGS:-}; echo
-  $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "$D-seal-20261210" | cut -c1-900; echo
+  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D" ${PKG_ARGS:-} ${MAX_PER_FUNCTION:+--max-per-function $MAX_PER_FUNCTION}; echo
+  $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "${SEAL_SEED:-$D-seal-20261210}" | cut -c1-900; echo
   ;;
 truth)
   python3 - "$STORE" "$DATA" "$D" > "$RUN/planted_truth.json" <<'PY'
@@ -57,11 +59,11 @@ baseline)
   $BIN/autosense-run mine-collisions "${C[@]}" --panel "$RUN/syntax" --out "$RUN/collisions.json" | cut -c1-400; echo
   ;;
 sleep)
-  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "${PANEL:-$RUN/panel/arm3a.json}" --planted-truth "$RUN/planted_truth.json" --report "${REPORT:-$RUN/sleep_arm3a_$2.json}" ${ORDER:+--order $ORDER}; echo
+  $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/senses_$2" --panel "${PANEL:-$RUN/panel/arm3a.json}" --planted-truth "$RUN/planted_truth.json" --report "${REPORT:-$RUN/sleep_arm3a_$2.json}" ${ORDER:+--order $ORDER} ${MAX_SHOTS:+--max-shots $MAX_SHOTS}; echo
   ;;
 trace)
   source .venv/bin/activate
-  for st in trace replay entry; do python code/make_trace.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$DATA/trace" --stage $st --workers "${WORKERS:-14}"; done
+  for st in trace replay entry; do python code/make_trace.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$DATA/trace" --stage $st --workers "${WORKERS:-14}" ${FORK_REPLAY:+--fork-replay}; done
   python scripts/check_replay.py "$DATA/trace"
   python code/make_senses.py --data "$DATA" --raw "$RAW" --image $IMAGE --out "$RUN/senses_a" --family trace --trace "$DATA/trace" --workers "${WORKERS:-14}"
   # The no-replay candidate set: everything in senses_a except readings that run patched code.
@@ -74,7 +76,7 @@ trace)
   ;;
 tracka)
   source .venv/bin/activate
-  python code/track_a_code.py "${C[@]}" --run "$RUN" --out "$RUN/senses_t"; echo
+  python code/track_a_code.py "${C[@]}" --run "$RUN" --out "$RUN/senses_t" --bin-dir "$BIN"; echo
   # For the no-replay panel: the encoders none of whose inputs ran patched code.
   if [ -d "$RUN/senses_n" ]; then
     mkdir -p "$RUN/senses_tn"; cp "$RUN/senses_t/ids.txt" "$RUN/senses_tn/"
@@ -93,23 +95,28 @@ trackc)
     for p in $(seq 0 $((g - 1))); do prior+=("$RUN/sleep_arm3b_g$p.json"); props+=("$RUN/llm/gen_$p/proposals"); done
     extra=(); [ ${#prior[@]} -gt 0 ] && extra=(--prior "${prior[@]}" --prior-proposals "${props[@]}")
     [ -d "$DATA/trace" ] && extra+=(--trace "$DATA/trace" --collisions "$RUN/collisions.json" --calls 8 --per-call 4 --context "${LLM_CTX:-16384}" --need-mib "${LLM_MIB:-7000}")
-    python code/wake_code.py "${C[@]}" --image $IMAGE --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --generation "$g" --out "$RUN/llm/gen_$g" "${extra[@]}" | tee "$RUN/wake_arm3b_g$g.json" | cut -c1-700; echo
-    $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" ${ORDER:+--order $ORDER} | cut -c1-500; echo
+    python code/wake_code.py "${C[@]}" --image $IMAGE --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --generation "$g" --out "$RUN/llm/gen_$g" --bin-dir "$BIN" "${extra[@]}" | tee "$RUN/wake_arm3b_g$g.json" | cut -c1-700; echo
+    $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" ${ORDER:+--order $ORDER} ${MAX_SHOTS:+--max-shots $MAX_SHOTS} | cut -c1-500; echo
   done
   ;;
-kernel|gate|dryrun|arm1try|sealed)
+kernel|gate|dryrun|arm1try|sealed|selective)
   # These need the binary built with the kernel and ward features.
-  KB=target-kernel/release/autosense-run
+  KB=${KB:-target-kernel/release/autosense-run}
   ARMS="arm2=$RUN/syntax:unadmitted"
   [ -f "$RUN/panel/arm3a.json" ] && ARMS="arm3a=$RUN/panel/arm3a.json,$ARMS"
   [ -f "$RUN/panel_b/arm3b.json" ] && ARMS="$ARMS,arm3b=$RUN/panel_b/arm3b.json"
   [ -f "$RUN/panel_n/arm3a_noreplay.json" ] && ARMS="$ARMS,arm3a_noreplay=$RUN/panel_n/arm3a_noreplay.json"
-  ARM1=". .venv/bin/activate; python code/arm1_code.py --store $STORE --data $DATA --dataset $D --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER"
+  ARM1=". .venv/bin/activate; python code/arm1_code.py --store $STORE --data $DATA --dataset $D --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --parallel ${ARM1_PARALLEL:-6} --bin-dir $BIN"
   case "$1" in
   # The PRD's test is "kernel fraction strictly decreases after admitting invented senses": the 9 form-only
   # baseline sensors (Arm 2's frozen panel, unadmitted) are the before; every admitted panel is an after.
   kernel) $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --report "$RUN/kernel_baseline.json" | cut -c1-600; echo
     for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done
+    # The rank-fused graph, reported beside the predeclared concatenated one.
+    for g in ${KERNEL_GRAPHS:-}; do
+      $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --graph $g --report "$RUN/kernel_baseline_$g.json" | cut -c1-300; echo
+      for p in panel/arm3a panel_b/arm3b; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --graph $g --report "$RUN/kernel_$(basename $p)_$g.json" | cut -c1-300; echo; }; done
+    done
     # Module 5: the kernel after each admitted sense of Arm 3a, in admission order.
     # The prefixes are not frozen panels, so they live outside panel*/ (verify-fsv treats every file there
     # as one); the reading files are linked in, because a panel's readings resolve beside it.
@@ -120,14 +127,17 @@ kernel|gate|dryrun|arm1try|sealed)
       for i in $(seq 1 "$n"); do k=$(printf %02d "$i"); $KB measure-kernel "${C[@]}" --panel "$PX/after_$k.json" --report "$RUN/kernel_arm3a_after_$k.json" | cut -c1-300; echo; done
     fi ;;
   gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
-  dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
+  dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} ${SELECTIVE:+--selective $SELECTIVE} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
+  selective) # D22 calibration, once per arm: CALIBRATION_SHOTS Eval-Certify shots each.
+    for a in ${SELECTIVE//,/ }; do p=$(python3 -c 'import sys; print({"arm3a": "panel/arm3a", "arm3b": "panel_b/arm3b"}[sys.argv[1]])' $a)
+      $KB selective-calibrate "${C[@]}" --arm "$a=$RUN/$p.json" --report "$RUN/selective_$a.json" | cut -c1-900; echo; done ;;
   arm1try)
     $BIN/autosense read-split --store "$STORE" --dataset "$D" --role proposer --split design-train | python3 -c 'import json,sys; [print(json.dumps({"id": i})) for i in json.load(sys.stdin)["ids"][:int(sys.argv[1])]]' "${2:-12}" > "$RUN/arm1_try_queries.jsonl"
     bash -c "$ARM1 --queries $RUN/arm1_try_queries.jsonl --out $RUN/arm1_try.jsonl"; head -c 600 "$RUN/arm1_try.jsonl"; echo ;;
   sealed)
     [ "${CONFIRM:-}" = "open-the-seal-once" ] || { echo "set CONFIRM=open-the-seal-once; this is irreversible"; exit 2; }
     mkdir -p "$RUN/sealed"
-    $KB open-sealed-test "${C[@]}" --arms "$ARMS" --arm1-cmd "$ARM1 --queries \$QUERIES --out \$OUT" ${CEIL:+--accept-error-ceiling $CEIL} --out "$RUN/sealed" --confirm-single-use | cut -c1-3000; echo ;;
+    $KB open-sealed-test "${C[@]}" --arms "$ARMS" --arm1-cmd "$ARM1 --queries \$QUERIES --out \$OUT" ${CEIL:+--accept-error-ceiling $CEIL} ${SELECTIVE:+--selective $SELECTIVE} --out "$RUN/sealed" --confirm-single-use | cut -c1-3000; echo ;;
   esac
   ;;
 *) sed -n '2,9p' "$0"; exit 2 ;;
