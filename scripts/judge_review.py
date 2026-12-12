@@ -35,6 +35,7 @@ def main():
     # deliberating and never answered; these are Qwen's own recommended settings for thinking mode.
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--presence-penalty", type=float, default=1.0)
+    ap.add_argument("--carry-chars", type=int, default=40000)
     a = ap.parse_args()
     docs = []
     for d in a.doc:
@@ -47,11 +48,25 @@ def main():
     body = json.dumps(req).encode()
     r = urllib.request.urlopen(urllib.request.Request(a.url + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}), timeout=3600).read()
     resp = json.loads(r)
+    # A reasoning model can spend its whole budget deliberating (it did, twice, on the predeclaration). Then its
+    # own reasoning, cut to what fits, is handed back as its draft and it is asked for the JSON with thinking off.
+    # Both requests and both replies are written verbatim.
+    first = None
+    msg = resp["choices"][0]["message"]
+    if not (msg.get("content") or "").strip() and msg.get("reasoning_content"):
+        first = {"request": req, "response": resp}
+        notes = msg["reasoning_content"][-a.carry_chars:]
+        req = {"messages": req["messages"] + [
+            {"role": "assistant", "content": "My review notes so far (the end of them): " + notes},
+            {"role": "user", "content": "Your reasoning budget is spent. From your notes, reply now with the JSON object only, as the brief asks."}],
+            "temperature": a.temperature, "top_p": 0.95, "top_k": 20, "presence_penalty": a.presence_penalty, "seed": 20261212,
+            "max_tokens": 6000, "chat_template_kwargs": {"enable_thinking": False}}
+        resp = json.loads(urllib.request.urlopen(urllib.request.Request(a.url + "/v1/chat/completions", data=json.dumps(req).encode(), headers={"Content-Type": "application/json"}), timeout=3600).read())
     models = json.loads(urllib.request.urlopen(a.url + "/v1/models", timeout=30).read())
     os.makedirs(a.out, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     rec = {"judge": "J5 independent model review", "model": models.get("models", models.get("data", [{}]))[0].get("model") if isinstance(models, dict) else None, "url": a.url, "utc": stamp,
-           "seconds": round(time.time() - t0, 1), "documents": [{k: d[k] for k in ("path", "sha256")} for d in docs], "request": req, "response": resp}
+           "seconds": round(time.time() - t0, 1), "documents": [{k: d[k] for k in ("path", "sha256")} for d in docs], "request": req, "response": resp, "first_pass": first}
     path = os.path.join(a.out, f"review_{stamp}.json")
     json.dump(rec, open(path, "w"), indent=1)
     content = resp["choices"][0]["message"]["content"]

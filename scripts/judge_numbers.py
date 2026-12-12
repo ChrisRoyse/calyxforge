@@ -102,10 +102,11 @@ def main():
             break
         last = j
     cert = c.get("certified")
-    check("confseq's betting test certifies the same threshold or a stricter one", (cert is None and last is None) or (cert is not None and last is not None and decided[last]["threshold"] >= cert["threshold"] - 1e-12)
-          or (cert is None), {"pipeline": cert and cert["threshold"], "confseq": decided[last]["threshold"] if last is not None else None})
-    check("confseq rejects at the pipeline's certified threshold", cert is None or any(d["threshold"] == cert["threshold"] and d["confseq_rejects"] for d in decided), None)
-    out = {"judge": "J4 (numpy, scipy, confseq by the betting test's authors); script by the builder", "alpha": alpha, "sequence": decided}
+    # The second test is a different valid test, not a recomputation: its not rejecting is reported as
+    # "not confirmed" (predeclaration v4 section 1), not counted as the pipeline's arithmetic disagreeing.
+    second = {"confseq_last_rejected": decided[last]["threshold"] if last is not None else None, "pipeline_certified": cert and cert["threshold"],
+              "confirms": cert is None or any(d["threshold"] == cert["threshold"] and d["confseq_rejects"] for d in decided)}
+    out = {"judge": "J4 (numpy, scipy, confseq by the betting test's authors); script by the builder", "alpha": alpha, "sequence": decided, "second_test": second}
     if a.sealed_rows:
         srows = rows(a.sealed_rows)
         v = json.load(open(a.sealed_verdict))
@@ -124,7 +125,10 @@ def main():
         check("Clopper-Pearson upper (scipy) on the reported one-row-per-function counts", abs(cp_upper(o["wrong"], o["served"], 0.001) - o["clopper_pearson_upper"]) < 1e-6, [cp_upper(o["wrong"], o["served"], 0.001), o["clopper_pearson_upper"]])
         verified = cov >= 0.40 and up <= R
         check("the verdict 'verified' is what the recomputed figures give", verified == sel["verified"], {"recomputed": verified, "reported": sel["verified"]})
-        out["sealed"] = {"coverage": cov, "risk": risk, "upper": up, "verified": verified}
+        # Reported beside the criterion, not the criterion: packages as clusters (group names are "package::file::fn").
+        up_pkg = bootstrap_upper(wrong, [r["group"].split("::")[0] for r in served], 0.001)
+        out["sealed"] = {"coverage": cov, "risk": risk, "upper": up, "verified": verified, "upper_packages_resampled": up_pkg,
+                         "packages_served": len({r["group"].split("::")[0] for r in served})}
     failed = [x for x in checks if not x["ok"]]
     out.update({"checks": checks, "failed": len(failed), "status": "agrees" if not failed else "DISAGREES"})
     print(json.dumps(out, indent=1))

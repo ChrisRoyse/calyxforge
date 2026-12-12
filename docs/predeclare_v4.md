@@ -14,6 +14,13 @@ tier on the decision anchor Y_bin (pass / does not pass):
   ≤ 0.05 among served queries, with served coverage ≥ 0.40, for a grounded panel of ≥ 5 admitted senses.
 * **Verified**: on Sealed-Final, opened once, the same predictor and threshold serve ≥ 0.40 of queries and
   the cluster-bootstrap upper bound (α = 0.001, functions resampled) on risk among served is ≤ 0.05.
+  Splits are by function, so all 52 packages appear in every split; the population this holds for is
+  functions of these 52 packages. A bootstrap resampling packages instead (52 clusters) is reported beside it
+  and is not the criterion; if its upper bound exceeds 0.05 the report says so in the headline.
+* **Confirmed by J4** (§6): the claim "unlocked and verified" is stated without qualification only if
+  confseq's adaptive-Kelly betting test also rejects at α = 0.01 at the certified threshold. If it does not, the
+  report states "unlocked by the pipeline's test, not confirmed by a second test", because a second valid
+  test that is less powerful may fail to reject without the first being wrong.
 
 Both must hold for Arm 3a. The strict gate (all queries, Y_diag, certified bits ≥ H(Y)) is computed and
 reported for every arm and is expected to refuse. v3's refusal stands unchanged.
@@ -51,6 +58,18 @@ reported for every arm and is expected to refuse. v3's refusal stands unchanged.
 Shot order: Arm 3a deterministic (≤ 18) → Track A (≤ 10) → Arm 3b (≤ 12) → D22 calibration (10). Total ≤ 50.
 v3's no-replay ablation is not repeated (it would spend shots on a question v3 answered).
 
+What the three new senses read (none reads a test verdict, an expected value, an anchor, or a split):
+* `reveal`: from one run of the test suite on the **untouched** code, for each call of the target function
+  captured at entry, what the calling test frame does with the returned value (discards it, compares it,
+  checks it later, stores and uses it, stores and never uses it, expects a raise, other, not watched), read from
+  the bytecode of the lines the frame executes. It never runs a mutant.
+* `reveal_x_entry`: those codes crossed with the existing entry replay (whether the mutant's return value at
+  each captured call differs from the original's).
+* `fork_replay`: where arguments cannot be pickled, the process forks at entry; each child runs the untouched
+  body or one mutant body on the live arguments and reports whether the return value or raised exception
+  differs, then exits without returning to the test. The test's assertions never run on a mutant there.
+Labels come only from the oracle's separate full mutant runs (J1).
+
 ## 4. The D22 calibration, exactly
 
 * Predictor: the panel's linear stack (the assay's own reader) on Y_bin, fitted on Design-Train + Design-Select.
@@ -62,7 +81,14 @@ v3's no-replay ablation is not repeated (it would spend shots on a question v3 a
 * Test: for each threshold in order, H0 "row-weighted risk among served ≥ 0.05". Statistic per function:
   `(wrong_served − 0.05·served + 0.05·8) / (1.05·8)` in [0, 1]; aGRAPA betting test (Waudby-Smith & Ramdas 2023)
   over functions in a seeded order (seed 0xD22); p = 1 / max capital. Level α = 0.01 = 10 shots × 0.001.
-  Fixed-sequence: the certified threshold is the last rejected before the first that is not.
+  Fixed-sequence: the certified threshold is the last rejected before the first that is not. Testing
+  hypotheses in an order fixed in advance, each at the full α and stopping at the first non-rejection,
+  controls the family-wise error at α (Bauer 1991; the Learn-then-Test fixed-sequence procedure, Angelopoulos
+  et al. 2021), so α is not divided among the 16 thresholds. The order and the grid are fixed before
+  Eval-Certify is read.
+* The grid comes from a Design-Train fit scoring Design-Select; the serving predictor is refitted on both. The
+  grid is only a list of candidate thresholds fixed before calibration: validity of the test does not depend on
+  how it was chosen, only power does, and the certificate is computed for the serving predictor itself.
 * Changes made to this procedure on v3 design data, all before v4 data, each in a commit:
   the sequence start (v3 design data showed low-coverage thresholds carry too little evidence to start a
   fixed sequence), α via 10 shots, aGRAPA bets instead of a fixed-variance bet, row counts scaled by 8 instead of
@@ -95,7 +121,7 @@ Forecasts are my probabilities, to be Brier-scored after the seal (judge J6).
 | F4 | sealed risk among served (point) ≤ 0.03 | 0.6 |
 | F5 | Arm 3a admits ≥ 5 senses | 0.92 |
 | F6 | `reader_ybin` or `reader_ydiag` is admitted | 0.75 |
-| F7 | at least one of `reveal`, `reveal_x_entry` is admitted | REVEAL_P |
+| F7 | at least one of `reveal`, `reveal_x_entry` is admitted | 0.35 |
 | F8 | `fork_replay` is admitted | 0.35 |
 | F9 | the strict gate refuses every arm | 0.95 |
 | F10 | Arm 3a's sealed Y_diag accuracy exceeds Arms 1 and 2 (point) | 0.92 |
@@ -108,6 +134,13 @@ Measured on v3 design data and reported here so the forecasts can be read agains
 graph made kernel-first worse for every panel (baseline 0.668 → 0.815, Arm 3a 0.734 → 0.898), so Route 5's
 kernel hypothesis is falsified there; the concatenated graph stays the measure, rank-fused is reported beside it.
 
+F7 is set from `scripts/study_reveal.py` on v3 design data (`var/study/reveal_gain_41.json`; a fresh unpatched
+trace of all 42 v3 packages, joined to the old entry replay for 15,545 of 15,929 tests whose captured calls are
+identical; 6,519 Design-Train rows fit, 3,309 Design-Select rows scored). Adding the 29 reveal dimensions to the
+v3 Arm 3a panel changed Y_bin by +0.004 bits (linear reader) and +0.018 bits (boosted), and Y_diag by −0.077
+(linear) and +0.031 (boosted). These are point values on one split with no interval: too small to expect the
+gate (α_adj = 0.001, interval must exclude zero) to admit them.
+
 ## 6. Judges (D24) and who wrote them
 
 | judge | written by | its no would mean |
@@ -115,7 +148,7 @@ kernel hypothesis is falsified there; the concatenated graph stays the measure, 
 | J1 upstream test suites, run in the image | package authors | every label |
 | J2 drand round R | League of Entropy | I chose the sealed functions |
 | J3 GitHub Actions: tests, planted faults in the tier, known answers for reveal and fork replay | GitHub runs it; I wrote the tests | it only passes on my machine |
-| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets, which must also reject at the certified threshold (it does not recompute the pipeline's aGRAPA p-value; it is an independent test of the same hypothesis) | method authors' code (scipy, confseq); the script by me | the pipeline's arithmetic is wrong, or its test rejects where another valid test would not |
+| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets, on the same statistic (it does not recompute the pipeline's aGRAPA p-value; it is a second valid test of the same hypothesis, with the consequence fixed in §1) | method authors' code (scipy, confseq); the script by me | a recomputed figure disagrees: the pipeline's arithmetic is wrong. The second test not rejecting: the unlock rests on one test only |
 | J5 `scripts/judge_review.py`: Qwen4-35B, a model I did not train, with a fixed adversarial brief, on this document and on the final report, verbatim | Alibaba | leakage, moved goalposts, unsupported claims |
 | J6 these forecasts, Brier-scored | the calendar | my story after the fact |
 
