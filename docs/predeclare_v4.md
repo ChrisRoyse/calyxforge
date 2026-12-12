@@ -102,7 +102,7 @@ kernel hypothesis is falsified there; the concatenated graph stays the measure, 
 | J1 upstream test suites, run in the image | package authors | every label |
 | J2 drand round R | League of Entropy | I chose the sealed functions |
 | J3 GitHub Actions: tests, planted faults in the tier, known answers for reveal and fork replay | GitHub runs it; I wrote the tests | it only passes on my machine |
-| J4 `scripts/judge_numbers.py`: numpy, scipy, and confseq's own betting martingale (adaptive Kelly), from the per-row files | method authors' code; the script by me | the pipeline's arithmetic is wrong |
+| J4 `scripts/judge_numbers.py`, from the per-row files: counts, coverage, served risk and the "verified" verdict recomputed with numpy; the cluster bootstrap re-implemented in numpy; Clopper-Pearson from scipy; and a **second, different** betting test, confseq's own `betting_mart` with its adaptive-Kelly bets, which must also reject at the certified threshold (it does not recompute the pipeline's aGRAPA p-value; it is an independent test of the same hypothesis) | method authors' code (scipy, confseq); the script by me | the pipeline's arithmetic is wrong, or its test rejects where another valid test would not |
 | J5 `scripts/judge_review.py`: Qwen4-35B, a model I did not train, with a fixed adversarial brief, on this document and on the final report, verbatim | Alibaba | leakage, moved goalposts, unsupported claims |
 | J6 these forecasts, Brier-scored | the calendar | my story after the fact |
 

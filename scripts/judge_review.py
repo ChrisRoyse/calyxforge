@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--doc", action="append", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--url", default="http://127.0.0.1:9931")
-    ap.add_argument("--max-tokens", type=int, default=6000)
+    ap.add_argument("--max-tokens", type=int, default=24000)
     a = ap.parse_args()
     docs = []
     for d in a.doc:
