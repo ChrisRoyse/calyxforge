@@ -28,4 +28,6 @@ P=(-p autosense-pipeline --test selective_tier)
 run $T 's|    coverage >= MIN_COVERAGE \&\& risk.upper <= SERVED_RISK|    coverage >= MIN_COVERAGE \&\& risk.mean <= SERVED_RISK|' "${P[@]}"
 run $T 's#(conf\[i\] >= cert.threshold).then(#true.then(#' "${P[@]}"
 run $T 's|risk.upper <= SERVED_RISK \&\& finite_sample_rejects|risk.upper <= SERVED_RISK|' "${P[@]}"
-run $T 's|let cert = fixed_sequence(&pv, alpha)|let cert = fixed_sequence(\&pv, 1.0)|' "${P[@]}"
+run $S 's|let last = fixed_sequence(pvalues, alpha)?;|let last = fixed_sequence(pvalues, 1.0)?;|' "${L[@]}"
+run $S 's|if coverage\[j\] < SERVE_COVERAGE {|if coverage[j] < 0.0 {|' "${L[@]}"
+run $S 's|Some(b) if pvalues\[b\] < pvalues\[j\]|Some(b) if pvalues[b] > pvalues[j]|' "${L[@]}"
