@@ -829,7 +829,13 @@ fn selective_calibrate(common: &Common, arm: &str, report: &Path) -> Result<Valu
     let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
     // The calibration functions are a without-replacement draw from the functions the design-fitted predictor
     // never saw (Eval-Certify and Sealed-Final), read in an order fixed by the seal seed (predeclaration v4, section 4).
-    let draw = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
+    let mut draw = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
+    // SERVE_RULE=margin: the v5 serving rule (predeclaration v5). Unset: v4's, the loosest certified threshold.
+    draw.serve = match std::env::var("SERVE_RULE").as_deref() {
+        Ok("margin") => autosense::selective::ServeRule::Margin,
+        Ok("loosest") | Err(_) => autosense::selective::ServeRule::Loosest,
+        Ok(other) => return Err(Refusal::new(Code::ErrValidation, format!("SERVE_RULE={other}"), "use margin or loosest")),
+    };
     let (mut cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha(), draw)?;
     let rows_file = cal["rows_jsonl"].as_str().unwrap_or_default().to_owned();
     cal.as_object_mut().map(|o| o.remove("rows_jsonl"));

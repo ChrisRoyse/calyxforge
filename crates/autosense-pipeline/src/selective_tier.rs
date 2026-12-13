@@ -42,6 +42,8 @@ pub struct Draw {
     pub population: Option<usize>,
     /// Seed of the reading order. For the finite-population test it must be random and fixed by the seal.
     pub order_seed: u64,
+    /// Which certified threshold serves (v4: the loosest; v5: the margin rule).
+    pub serve: autosense::selective::ServeRule,
 }
 
 impl Draw {
@@ -52,12 +54,12 @@ impl Draw {
         let d = <sha2::Sha256 as sha2::Digest>::digest(format!("autosense.d22.order\x1f{}", manifest.seed).as_bytes());
         let mut b = [0u8; 8];
         b.copy_from_slice(&d[..8]);
-        Ok(Self { population: Some(population), order_seed: u64::from_be_bytes(b) })
+        Ok(Self { population: Some(population), order_seed: u64::from_be_bytes(b), serve: autosense::selective::ServeRule::Loosest })
     }
 
     /// Design data (the probe): independent draws, the fixed seed.
     pub fn design() -> Self {
-        Self { population: None, order_seed: BET_SEED }
+        Self { population: None, order_seed: BET_SEED, serve: autosense::selective::ServeRule::Loosest }
     }
 }
 /// Seed of the one-row-per-function draw behind the exact binomial figure reported beside it.
@@ -165,9 +167,11 @@ pub fn calibrate(cb: &Cohort, cands: &[Cand], grid: &Value, train: Vec<usize>, e
         rows.push(json!({ "threshold": lambda, "coverage": served as f64 / conf.len() as f64, "served": served, "wrong_served": errs,
             "risk_served": errs as f64 / served.max(1) as f64, "p_value": pval, "one_row_per_function": one_per_function(&conf, &wrong, &groups, *lambda, alpha) }));
     }
-    let cert = fixed_sequence(&pv, alpha).map(|j| SelectiveCertificate { threshold: seq[j], coverage: rows[j]["coverage"].as_f64().unwrap_or(0.0), p_value: pv[j], alpha });
+    let covs: Vec<f64> = rows.iter().map(|r| r["coverage"].as_f64().unwrap_or(0.0)).collect();
+    let certified_prefix = fixed_sequence(&pv, alpha).map(|j| j + 1).unwrap_or(0);
+    let cert = autosense::selective::serve_index(&pv, &covs, alpha, draw.serve).map(|j| SelectiveCertificate { threshold: seq[j], coverage: rows[j]["coverage"].as_f64().unwrap_or(0.0), p_value: pv[j], alpha });
     Ok((json!({ "risk_ceiling": SERVED_RISK, "alpha": alpha, "rows": conf.len(), "functions": functions, "population_functions": draw.population, "order_seed": draw.order_seed, "unconverged_fits": unconverged,
-        "tested_in_order": rows, "certified": cert, "min_coverage": MIN_COVERAGE, "rows_jsonl": row_file }), cert))
+        "tested_in_order": rows, "certified": cert, "certified_prefix": certified_prefix, "serve_rule": format!("{:?}", draw.serve), "min_coverage": MIN_COVERAGE, "rows_jsonl": row_file }), cert))
 }
 
 /// Step 3: the certified threshold on `eval` rows (Sealed-Final), the same predictor. Returns the report and,

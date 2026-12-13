@@ -45,7 +45,7 @@ fn world(seed: u64, functions: usize, clear: f64, labels_informative: bool) -> (
 /// The draw as the sealed calibration makes it: Eval-Certify functions out of Eval-Certify + Sealed-Final.
 fn draw(c: &Cohort, order_seed: u64) -> Draw {
     let unseen: std::collections::BTreeSet<usize> = c.rows(Split::EvalCertify).into_iter().chain(c.rows(Split::SealedFinal)).map(|i| c.group[i]).collect();
-    Draw { population: Some(unseen.len()), order_seed }
+    Draw { population: Some(unseen.len()), order_seed, serve: autosense::selective::ServeRule::Loosest }
 }
 
 fn train(c: &Cohort) -> Vec<usize> {

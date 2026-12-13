@@ -158,6 +158,43 @@ pub fn clopper_pearson_upper(k: u64, n: u64, alpha: f64) -> f64 {
     hi
 }
 
+/// Served share on Eval-Certify that the v5 serving rule asks of a certified threshold before it is preferred
+/// (predeclaration v5): a margin over `MIN_COVERAGE`, so the sealed served share is unlikely to fall below it.
+pub const SERVE_COVERAGE: f64 = 0.45;
+
+/// Which certified threshold serves. Every threshold rejected before the fixed sequence's first non-rejection is
+/// certified at the calibration's level (fixed-sequence FWER control), so choosing among them keeps the guarantee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeRule {
+    /// v4: the last certified threshold (the loosest, most coverage).
+    Loosest,
+    /// v5: among certified thresholds with Eval-Certify coverage >= `SERVE_COVERAGE`, the one with the smallest
+    /// p-value (ties: more coverage); if none reaches that coverage, the loosest, as v4.
+    Margin,
+}
+
+/// The serving index under `rule`, given the sequence's p-values and Eval-Certify coverages; `None` if nothing is
+/// certified.
+pub fn serve_index(pvalues: &[f64], coverage: &[f64], alpha: f64, rule: ServeRule) -> Option<usize> {
+    let last = fixed_sequence(pvalues, alpha)?;
+    match rule {
+        ServeRule::Loosest => Some(last),
+        ServeRule::Margin => {
+            let mut best: Option<usize> = None;
+            for j in 0..=last {
+                if coverage[j] < SERVE_COVERAGE {
+                    continue;
+                }
+                best = match best {
+                    Some(b) if pvalues[b] < pvalues[j] || (pvalues[b] == pvalues[j] && coverage[b] >= coverage[j]) => Some(b),
+                    _ => Some(j),
+                };
+            }
+            Some(best.unwrap_or(last))
+        }
+    }
+}
+
 /// Index of the last hypothesis rejected before the first that is not; `None` if the first fails.
 pub fn fixed_sequence(pvalues: &[f64], alpha: f64) -> Option<usize> {
     let mut last = None;
@@ -193,6 +230,21 @@ mod tests {
         assert!((binomial_cdf(1, 2, 0.5) - 0.75).abs() < 1e-12);
         // Clopper-Pearson with k = 0: 1 - alpha^(1/n).
         assert!((clopper_pearson_upper(0, 100, 0.01) - (1.0 - 0.01f64.powf(0.01))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn margin_rule_takes_the_strongest_certified_threshold_with_enough_coverage() {
+        // v4's own sequence (calibration p-values and Eval-Certify coverages of arm3c, report_v4 section 1).
+        let p = [0.000222, 0.000165, 0.000261, 0.001298, 0.005397, 0.106, 0.805];
+        let c = [0.380, 0.433, 0.484, 0.527, 0.561, 0.608, 0.668];
+        assert_eq!(serve_index(&p, &c, 0.01, ServeRule::Loosest), Some(4));
+        assert_eq!(serve_index(&p, &c, 0.01, ServeRule::Margin), Some(2));
+        // Nothing reaches SERVE_COVERAGE: the loosest certified, as v4.
+        assert_eq!(serve_index(&[0.001, 0.002, 0.5], &[0.30, 0.42, 0.5], 0.01, ServeRule::Margin), Some(1));
+        // Nothing certified.
+        assert_eq!(serve_index(&[0.5, 0.001], &[0.5, 0.6], 0.01, ServeRule::Margin), None);
+        // Ties on p: the one with more coverage.
+        assert_eq!(serve_index(&[0.001, 0.001, 0.002], &[0.46, 0.50, 0.55], 0.01, ServeRule::Margin), Some(1));
     }
 
     #[test]
