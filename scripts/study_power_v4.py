@@ -27,12 +27,9 @@ def main():
     c = json.load(open(sel))["calibration"]
     v = json.load(open(verd))
     seed = c["order_seed"]
-    fs = None
-    for k, x in v.items():
-        if isinstance(x, dict) and "finite_sample" in json.dumps(x):
-            fs = x
+    # The sealed test's population is P, every unseen function (Eval-Certify and Sealed-Final), as in the pipeline.
+    spop = next(a["selective"]["finite_sample_check"]["population_functions"] for a in v["arms"] if a.get("selective"))
     crs, srs = J.rows(crow), J.rows(srow)
-    spop = len({r["group"] for r in srs})
     res = []
     for t in c["tested_in_order"]:
         lam = t["threshold"]
