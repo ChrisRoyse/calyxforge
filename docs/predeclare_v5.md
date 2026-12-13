@@ -1,6 +1,6 @@
 # ME-JEPA-Code.v5: predeclaration
 
-DRAFT, written 2026-12-13. No v5 cohort, split, reading or label exists yet. The v5 oracle record is being written
+Written 2026-12-13; frozen after J5's second review (§6.2). No v5 cohort, split, reading or label exists yet. The v5 oracle record is being written
 (image built, base audit done, mutant runs under way); no split has been assigned and no sense has read a label. The owner asked for the
 design with the highest probability of success and left the choices to me; every choice and its reason is below.
 
@@ -25,6 +25,10 @@ decision anchor Y_bin (pass / does not pass). **No criterion is relaxed.**
 * **Reported beside, never the criterion:**
   - the package-resampled bootstrap (the headline says so if its upper bound exceeds 0.05);
   - one row per function with its Clopper-Pearson bound;
+  - the sealed betting test run as independent draws over the Sealed-Final functions (no finite population). The
+    senses were admitted on Eval-Certify, which is part of P, so the without-replacement argument's "P and every
+    u_g are fixed once the predictor is fixed" leans on that admission not tilting the split. This figure does not
+    lean on it, but it assumes functions are independent;
   - the majority-class accuracy in the served region.
 * **Confirmed by J4.** confseq's adaptive-Kelly test must also reject at α = 0.01 at the serving threshold, as in v4.
 
@@ -45,8 +49,8 @@ is computed and reported for every arm and is expected to refuse.
   - A split by package would make a stronger claim, but it is a harder test.
   - The owner asked for the highest probability of success, so the scope stays as in v4, and is stated in §8.
   - More packages (58 against v4's 52) make the claim cover more code and give more unseen functions. On v4, the
-    sealed test rejected at tighter certified thresholds but not at the one v4 served (§7). More functions can only
-    help it; how much is not computed here.
+    sealed test rejected at tighter certified thresholds but not at the one v4 served (§7). No power figure for v5
+    is computed or claimed.
 
 ### 2.1 The seal seed (judge J2)
 
@@ -107,7 +111,9 @@ Everything in v4 §4 stands unchanged:
 - The reason holds without v4's data. The betting statistic gains, per served row, in proportion to how far the
   served risk sits below 0.05. The loosest certified threshold is, by construction, the one whose served risk is
   nearest 0.05. It has the least margin per served row, so it is the one a fresh sample most easily pushes over.
-- The 0.45 margin keeps the sealed served share away from 0.40.
+- The 0.45 margin is meant to keep the sealed served share above 0.40. On v4 (one sample), sealed coverage at each
+  certified threshold was 0.008 to 0.019 above its Eval-Certify coverage. No bound is claimed. If no certified
+  threshold reaches 0.45, the fallback can serve between 0.40 and 0.45.
 - The rule changes no criterion, level or population. It can only pick among thresholds the calibration has already
   certified, so the guarantee is unchanged whatever data informed it.
 - v4's spent rows are the evidence that the effect is large enough to matter (§7). That is a look at outcomes, so
@@ -159,6 +165,23 @@ host. Verdict: REVISE, with no high-severity finding.
 | Package-level correlation can make the function bootstrap optimistic | medium | Unchanged. The criterion that decides is the betting test, which does not assume independence (v4 §4). The package bootstrap is reported, and F8 forecasts it. |
 | J5's brief is mine | low | Unchanged, disclosed (§6). |
 | "v4's test was short of power" is stated without a power analysis | low | Reworded in §2 to what §7 shows; no power figure is claimed. |
+
+### 6.2 J5 on the second draft
+
+Verdict: REVISE, with two high-severity findings, both GOALPOST.
+
+| finding | severity | done |
+|---|---|---|
+| The serving rule and 0.45 were chosen because they would have flipped v4's sealed verdict | high | Disagreed, and kept. No criterion, level, ceiling or population moved: they are v4's. v5's rows are untouched. A rule chosen from one experiment's results and fixed before the next one's data is how a successor is designed. A goalpost move is a change after seeing the same data. The guarantee does not depend on which certified threshold serves (§4). The finding stands on record; readers can weigh it. |
+| The design is optimised for the probability of passing | high | Disagreed, same reason. Under fixed criteria, choosing a design for power is planning. What would be wrong is moving a criterion. |
+| The 0.45 margin claim has no support | medium | Reworded with v4's figures and the fallback stated (§4). |
+| "More functions can only help" | low | Removed. |
+| J3, J4 and J5's briefs are all mine | medium | Unchanged, disclosed (§6). They cannot catch what I did not think to check. |
+| The admission bootstraps assume independence, and the predictor's senses were admitted on Eval-Certify, which the calibration also reads | medium | Inherited from v4 and now stated. The admission looks are as in v4. A sealed figure that does not lean on the admission is added beside the criterion (§1). |
+| The package bootstrap failed in v4 | medium | Reported beside, as in v4; F8 forecasts it. The betting test's argument needs the split to be uniform over functions, which the drand hash of the function name gives. |
+
+v4's predeclaration was frozen after five REVISE verdicts. This one is frozen after two, with every finding on
+record here.
 
 ## 7. The design studies on v4's spent rows
 

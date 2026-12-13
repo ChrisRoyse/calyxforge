@@ -225,8 +225,11 @@ def main():
         check("the verdict 'verified' is what the recomputed figures give", verified == sel["verified"], {"recomputed": verified, "reported": sel["verified"]})
         # Reported beside the criterion, not the criterion: packages as clusters (group names are "package::file::fn").
         up_pkg = bootstrap_upper(wrong, [r["group"].split("::")[0] for r in served], 0.001)
+        # Also beside it (predeclaration v5 section 1): the betting test as independent draws over the sealed functions,
+        # which does not lean on the admission looks leaving the split untilted, but assumes independent functions.
+        p_indep = agrapa_p(statistic(per_function(srows, lam)), R / (1 + R), None, order_seed ^ 0x5EA1ED0000000001)
         out["sealed"] = {"coverage": cov, "risk": risk, "upper": up, "verified": verified, "upper_packages_resampled": up_pkg,
-                         "packages_served": len({r["group"].split("::")[0] for r in served})}
+                         "packages_served": len({r["group"].split("::")[0] for r in served}), "betting_p_independent_draws": p_indep}
     failed = [x for x in checks if not x["ok"]]
     out.update({"checks": checks, "failed": len(failed), "status": "agrees" if not failed else "DISAGREES"})
     print(json.dumps(out, indent=1))
