@@ -106,7 +106,7 @@ Everything in v4 §4 stands unchanged:
 **Why.**
 - The reason holds without v4's data. The betting statistic gains, per served row, in proportion to how far the
   served risk sits below 0.05. The loosest certified threshold is, by construction, the one whose served risk is
-  nearest 0.05, so on a fresh sample it is the threshold least likely to reject again.
+  nearest 0.05. It has the least margin per served row, so it is the one a fresh sample most easily pushes over.
 - The 0.45 margin keeps the sealed served share away from 0.40.
 - The rule changes no criterion, level or population. It can only pick among thresholds the calibration has already
   certified, so the guarantee is unchanged whatever data informed it.
