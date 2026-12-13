@@ -18,7 +18,8 @@
 //!   uncovered alternative gets a typed refusal: the guard would wave that
 //!   mistake through. If no claim at all is coverable the guard is refused
 //!   outright.
-//! * All required slots must pass (`AllRequired`).
+//! * All required slots must pass (`AllRequired`). Beside it, `evaluate` reports k-of-m for every k
+//!   (at least k of the m required slots pass; D27 on #3), as a reading only: nothing is served by it.
 
 use crate::cohort::Cohort;
 use crate::runtime_gate::{FormalIndex, FormalRefusal, SlotModel, uncovered_for, uncovered_pairs};
@@ -155,10 +156,20 @@ impl WardGate {
         let (mut served, mut served_right, mut formal, mut ward, mut right, mut uncovered) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let (mut wrong_total, mut wrong_accepted, mut true_rejected) = (0usize, 0usize, 0usize);
         let mut refused_right = 0usize;
+        let m = self.slots.len();
+        // Indexed by the number of failing slots (0..=m): answers that reach tier 2, right ones among them,
+        // and the two sweeps. k-of-m passes when at most m - k slots fail.
+        let (mut kd_ans, mut kd_right, mut kd_wrong_acc, mut kd_true_rej) = (vec![0usize; m + 1], vec![0usize; m + 1], vec![0usize; m + 1], vec![0usize; m + 1]);
         for (&r, a) in rows.iter().zip(answers) {
             let is_right = *a == Some(c.y[r]);
             right += usize::from(is_right);
-            match self.decide(c, cands, r, *a)? {
+            let decision = self.decide(c, cands, r, *a)?;
+            if let (Decision::Served | Decision::WardRefused(_), Some(l)) = (&decision, a) {
+                let f = self.ward(cands, r, *l)?.len();
+                kd_ans[f] += 1;
+                kd_right[f] += usize::from(is_right);
+            }
+            match decision {
                 Decision::Served => {
                     served += 1;
                     served_right += usize::from(is_right);
@@ -177,17 +188,42 @@ impl WardGate {
                 }
             }
             for l in 0..k {
-                let pass = self.uncovered[l].is_empty() && self.ward(cands, r, l)?.is_empty();
+                let covered = self.uncovered[l].is_empty();
+                let f = if covered { self.ward(cands, r, l)?.len() } else { m + 1 };
+                let pass = covered && f == 0;
                 if l == c.y[r] {
                     true_rejected += usize::from(!pass);
+                    if f <= m {
+                        kd_true_rej[f] += 1;
+                    }
                 } else {
                     wrong_total += 1;
                     wrong_accepted += usize::from(pass);
+                    if f <= m {
+                        kd_wrong_acc[f] += 1;
+                    }
                 }
             }
         }
         let n = rows.len().max(1) as f64;
+        let upto = |v: &[usize], max_fail: usize| v[..=max_fail].iter().sum::<usize>();
+        let k_of_m: Vec<Value> = (1..=m)
+            .map(|kk| {
+                let mf = m - kk;
+                let (s, sr) = (upto(&kd_ans, mf), upto(&kd_right, mf));
+                let tr_pass = upto(&kd_true_rej, mf);
+                json!({ "k": kk, "m": m, "served": s, "served_right": sr, "served_share": s as f64 / n,
+                        "accuracy_among_served": if s > 0 { Some(sr as f64 / s as f64) } else { None },
+                        "false_accept_rate": upto(&kd_wrong_acc, mf) as f64 / wrong_total.max(1) as f64,
+                        "false_reject_rate": 1.0 - tr_pass as f64 / n })
+            })
+            .collect();
+        // k = m is AllRequired: its row must reproduce the AllRequired counts exactly.
+        if m > 0 && (upto(&kd_ans, 0) != served || upto(&kd_right, 0) != served_right || upto(&kd_wrong_acc, 0) != wrong_accepted || rows.len() - upto(&kd_true_rej, 0) != true_rejected) {
+            return Err(Refusal::new(Code::ErrValidation, "k-of-m at k = m disagrees with AllRequired", "the k-of-m bookkeeping is wrong; fix it before reading either"));
+        }
         Ok(json!({
+            "k_of_m_reported_beside": k_of_m,
             "rows": rows.len(),
             "answers_right_before_gate": right,
             "served": served, "served_right": served_right, "served_wrong": served - served_right,

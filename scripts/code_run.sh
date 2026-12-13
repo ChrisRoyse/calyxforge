@@ -7,6 +7,8 @@
 #   sleep A   assay the instruments in run/senses_A into panel arm3a
 #   tracka    learned encoders over the existing readings, into run/senses_t (then: sleep t)
 #   trackc G  G generations of the local-model proposer into panel arm3b
+#   trackh    learned encoders with an HSIC independence penalty, no ruler seated, into run/senses_h (then: sleep h
+#             with PANEL=run/panel_c/arm3c.json; D27)
 #   trace     the unpatched suite's trace and both replays, then their readings into run/senses_a (ruling D19),
 #             and run/senses_n: the same candidates without any reading that runs patched code
 set -euo pipefail
@@ -88,6 +90,10 @@ tracka)
     ls "$RUN/senses_tn" | xargs echo
   fi
   ;;
+trackh)
+  source .venv/bin/activate
+  python code/track_hsic.py "${C[@]}" --run "$RUN" --out "$RUN/senses_h" --bin-dir "$BIN"; echo
+  ;;
 trackc)
   source .venv/bin/activate
   for g in $(seq "${3:-0}" $(($2 - 1))); do
@@ -106,16 +112,17 @@ kernel|gate|dryrun|arm1try|sealed|selective)
   [ -f "$RUN/panel/arm3a.json" ] && ARMS="arm3a=$RUN/panel/arm3a.json,$ARMS"
   [ -f "$RUN/panel_b/arm3b.json" ] && ARMS="$ARMS,arm3b=$RUN/panel_b/arm3b.json"
   [ -f "$RUN/panel_n/arm3a_noreplay.json" ] && ARMS="$ARMS,arm3a_noreplay=$RUN/panel_n/arm3a_noreplay.json"
+  [ -f "$RUN/panel_c/arm3c.json" ] && ARMS="$ARMS,arm3c=$RUN/panel_c/arm3c.json"
   ARM1=". .venv/bin/activate; python code/arm1_code.py --store $STORE --data $DATA --dataset $D --model $MODEL --model-sha256 $MODEL_SHA --server $SERVER --parallel ${ARM1_PARALLEL:-6} --bin-dir $BIN"
   case "$1" in
   # The PRD's test is "kernel fraction strictly decreases after admitting invented senses": the 9 form-only
   # baseline sensors (Arm 2's frozen panel, unadmitted) are the before; every admitted panel is an after.
   kernel) $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --report "$RUN/kernel_baseline.json" | cut -c1-600; echo
-    for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done
+    for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay panel_c/arm3c; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --report "$RUN/kernel_$(basename $p).json" | cut -c1-600; echo; }; done
     # The rank-fused graph, reported beside the predeclared concatenated one.
     for g in ${KERNEL_GRAPHS:-}; do
       $KB measure-kernel "${C[@]}" --panel "$RUN/syntax" --graph $g --report "$RUN/kernel_baseline_$g.json" | cut -c1-300; echo
-      for p in panel/arm3a panel_b/arm3b; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --graph $g --report "$RUN/kernel_$(basename $p)_$g.json" | cut -c1-300; echo; }; done
+      for p in panel/arm3a panel_b/arm3b panel_c/arm3c; do [ ! -f "$RUN/$p.json" ] || { $KB measure-kernel "${C[@]}" --panel "$RUN/$p.json" --graph $g --report "$RUN/kernel_$(basename $p)_$g.json" | cut -c1-300; echo; }; done
     done
     # Module 5: the kernel after each admitted sense of Arm 3a, in admission order.
     # The prefixes are not frozen panels, so they live outside panel*/ (verify-fsv treats every file there
@@ -126,10 +133,10 @@ kernel|gate|dryrun|arm1try|sealed|selective)
       n=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["panel"]; [json.dump({"panel": p[:i]}, open(f"{sys.argv[2]}/after_{i:02d}.json", "w")) for i in range(1, len(p))]; print(len(p) - 1)' "$RUN/panel/arm3a.json" "$PX")
       for i in $(seq 1 "$n"); do k=$(printf %02d "$i"); $KB measure-kernel "${C[@]}" --panel "$PX/after_$k.json" --report "$RUN/kernel_arm3a_after_$k.json" | cut -c1-300; echo; done
     fi ;;
-  gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay; do [ ! -f "$RUN/$p.json" ] || { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
+  gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay panel_c/arm3c; do [ ! -f "$RUN/$p.json" ] || { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} ${SELECTIVE:+--selective $SELECTIVE} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
   selective) # D22 calibration, once per arm: CALIBRATION_SHOTS Eval-Certify shots each.
-    for a in ${SELECTIVE//,/ }; do p=$(python3 -c 'import sys; print({"arm3a": "panel/arm3a", "arm3b": "panel_b/arm3b"}[sys.argv[1]])' $a)
+    for a in ${SELECTIVE//,/ }; do p=$(python3 -c 'import sys; print({"arm3a": "panel/arm3a", "arm3b": "panel_b/arm3b", "arm3c": "panel_c/arm3c"}[sys.argv[1]])' $a)
       $KB selective-calibrate "${C[@]}" --arm "$a=$RUN/$p.json" --report "$RUN/selective_$a.json" | cut -c1-900; echo; done ;;
   arm1try)
     $BIN/autosense read-split --store "$STORE" --dataset "$D" --role proposer --split design-train | python3 -c 'import json,sys; [print(json.dumps({"id": i})) for i in json.load(sys.stdin)["ids"][:int(sys.argv[1])]]' "${2:-12}" > "$RUN/arm1_try_queries.jsonl"
