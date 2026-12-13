@@ -23,7 +23,9 @@
 
 use crate::cohort::Cohort;
 use crate::runtime_gate::{FormalIndex, FormalRefusal, SlotModel, uncovered_for, uncovered_pairs};
-use crate::sleep::{Cand, sufficiency};
+use crate::sleep::{Cand, sufficiency_problem, sufficiency_with};
+use autosense_assay::stack::Reading;
+use rayon::prelude::*;
 use autosense::error::{Code, Refusal, Result};
 use autosense::split::Split;
 use autosense_ward::{GuardProfile, SlotScores, calibrate_profile, check, cosine, load_bearing, slot_table};
@@ -63,13 +65,38 @@ impl WardGate {
         let k = classes(c);
         let all: Vec<&Cand> = cands.iter().collect();
         let train = [Split::DesignTrain];
-        let bits_of = |panel: &[&Cand]| -> Result<f64> { Ok(if panel.is_empty() { 0.0 } else { sufficiency(c, panel, &train, Split::DesignTrain, Split::DesignSelect)?.certified_bits }) };
-        let full = bits_of(&all)?;
+        // Each instrument is read once; every panel below (the full one, each alone, each left out) is a
+        // stage-two fit over those readings, so the figures are those of calling `sufficiency` on each panel.
+        let prob = sufficiency_problem(c, &train, Split::DesignSelect);
+        let readings: Vec<Vec<Reading>> = all.par_iter().map(|k| prob.read(&k.reading)).collect();
+        let bits_of = |which: &[usize]| -> Result<f64> {
+            Ok(if which.is_empty() {
+                0.0
+            } else {
+                let panel: Vec<&Cand> = which.iter().map(|i| all[*i]).collect();
+                let joint: Vec<&[Reading]> = which.iter().map(|i| readings[*i].as_slice()).collect();
+                sufficiency_with(c, &panel, &joint, &train, Split::DesignTrain, Split::DesignSelect)?.certified_bits
+            })
+        };
+        let n = cands.len();
+        let full_ix: Vec<usize> = (0..n).collect();
+        let (full, per_slot) = rayon::join(
+            || bits_of(&full_ix),
+            || {
+                (0..n)
+                    .into_par_iter()
+                    .map(|i| -> Result<(f64, f64)> {
+                        let without: Vec<usize> = (0..n).filter(|j| *j != i).collect();
+                        let (alone, rest) = rayon::join(|| bits_of(&[i]), || bits_of(&without));
+                        Ok((alone?, rest?))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            },
+        );
+        let (full, per_slot) = (full?, per_slot?);
         let mut bits = Vec::new();
-        for i in 0..cands.len() {
-            let alone = bits_of(&[&cands[i]])?;
-            let without: Vec<&Cand> = all.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| *c).collect();
-            let drop = full - bits_of(&without)?;
+        for (i, (alone, rest)) in per_slot.into_iter().enumerate() {
+            let drop = full - rest;
             bits.push((i as u16, alone.max(drop) as f32, alone, drop));
         }
         let required = load_bearing(&bits.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), "outcome").map_err(refuse)?;

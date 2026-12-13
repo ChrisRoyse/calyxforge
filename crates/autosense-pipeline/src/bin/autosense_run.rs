@@ -9,7 +9,7 @@ use autosense_pipeline::candidates::{Source, probe_digest};
 use autosense_pipeline::cohort::Cohort;
 use autosense_pipeline::gate::{PlantedTruth, Verdict};
 use autosense_pipeline::search::track_b;
-use autosense_pipeline::sleep::{Cand, ScreenOrder, Truths, certify, screen_ordered, sufficiency};
+use autosense_pipeline::sleep::{Cand, ScreenOrder, Truths, screen_ordered, sufficiency};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -374,10 +374,13 @@ fn assay_sleep(common: &Common, proposals: &Path, panel_path: &Path, planted: &P
     let truths = Truths { outcome: truth(&t["outcome"])?, identity: truth(&t["identity"])?, identity_alternatives: t["identity"]["alternatives"].as_u64().unwrap_or(0) as usize };
     let seated = readings(&seated_sources, &c, panel_base)?;
     let cands = readings(&sources, &c, proposals)?;
-    let before = sufficiency(&c, &seated.iter().collect::<Vec<_>>(), &[Split::DesignTrain, Split::DesignSelect], Split::DesignSelect, Split::EvalCertify)?;
-    let (cert_rows, admitted) = certify(&c, &ledger, &seated, &cands, &order, &truths)?;
+    let (cert_rows, admitted, panel_readings) = autosense_pipeline::sleep::certify_with_readings(&c, &ledger, &seated, &cands, &order, &truths)?;
     let panel: Vec<&Cand> = seated.iter().chain(admitted.iter().map(|i| &cands[*i])).collect();
-    let after = sufficiency(&c, &panel, &[Split::DesignTrain, Split::DesignSelect], Split::DesignSelect, Split::EvalCertify)?;
+    // certify read every panel instrument through the problem sufficiency builds; those readings are reused.
+    let suff_splits = [Split::DesignTrain, Split::DesignSelect];
+    let joint: Vec<&[autosense_assay::stack::Reading]> = panel_readings.iter().map(Vec::as_slice).collect();
+    let before = autosense_pipeline::sleep::sufficiency_with(&c, &seated.iter().collect::<Vec<_>>(), &joint[..seated.len()], &suff_splits, Split::DesignSelect, Split::EvalCertify)?;
+    let after = autosense_pipeline::sleep::sufficiency_with(&c, &panel, &joint, &suff_splits, Split::DesignSelect, Split::EvalCertify)?;
 
     // Freeze the panel. Embedding files are referenced relative to the panel.
     let panel_sources: Vec<Source> = panel.iter().map(|k| k.source.clone()).collect();

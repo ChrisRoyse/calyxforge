@@ -88,13 +88,27 @@ fn pick(y: &[usize], idx: &[usize]) -> Vec<usize> {
 
 fn select_lambda(x: &Mat, y: &[usize], groups: &[usize], classes: usize, opts: &StackOpts, seed: u64) -> f64 {
     let folds = group_folds(groups, opts.select_folds, seed);
+    // Every (lambda, fold) fit is independent, so all run side by side; each fold's rows are gathered once.
+    // The losses are then added in the same order as a serial loop would add them, so the choice is the same.
+    let sides: Vec<(Mat, Vec<usize>, Mat, Vec<usize>)> = (0..opts.select_folds)
+        .map(|f| {
+            let (inside, outside) = split_rows(&folds, f);
+            (x.gather(&outside), pick(y, &outside), x.gather(&inside), pick(y, &inside))
+        })
+        .collect();
+    let terms: Vec<f64> = (0..opts.lambdas.len() * opts.select_folds)
+        .into_par_iter()
+        .map(|k| {
+            let (lam, (xo, yo, xi, yi)) = (opts.lambdas[k / opts.select_folds], &sides[k % opts.select_folds]);
+            let m = softmax::fit(xo, yo, classes, lam);
+            softmax::log_loss(&m, xi, yi) * yi.len() as f64
+        })
+        .collect();
     let mut best = (f64::INFINITY, opts.lambdas[0]);
-    for &lam in &opts.lambdas {
+    for (l, &lam) in opts.lambdas.iter().enumerate() {
         let mut loss = 0.0;
         for f in 0..opts.select_folds {
-            let (inside, outside) = split_rows(&folds, f);
-            let m = softmax::fit(&x.gather(&outside), &pick(y, &outside), classes, lam);
-            loss += softmax::log_loss(&m, &x.gather(&inside), &pick(y, &inside)) * inside.len() as f64;
+            loss += terms[l * opts.select_folds + f];
         }
         // Ties go to the stronger regularisation.
         if loss <= best.0 {
@@ -138,16 +152,26 @@ pub fn stage_one_seed(x_train: &Mat, x_eval: &Mat, task: &Task, opts: &StackOpts
     let folds = group_folds(task.g_train, opts.oof_folds, mix(seed, 2));
     let mut oof = Mat::zeros(x_train.rows, task.classes);
     let mut unconverged = 0;
-    for f in 0..opts.oof_folds {
-        let (inside, outside) = split_rows(&folds, f);
-        let m = softmax::fit(&x_train.gather(&outside), &pick(task.y_train, &outside), task.classes, lam);
-        unconverged += usize::from(!m.converged);
-        let lp = m.log_probs(&x_train.gather(&inside));
+    // The out-of-fold fits and the full fit are independent; they run side by side and are written in fold order.
+    let (per_fold, m) = rayon::join(
+        || {
+            (0..opts.oof_folds)
+                .into_par_iter()
+                .map(|f| {
+                    let (inside, outside) = split_rows(&folds, f);
+                    let m = softmax::fit(&x_train.gather(&outside), &pick(task.y_train, &outside), task.classes, lam);
+                    (inside.clone(), m.log_probs(&x_train.gather(&inside)), m.converged)
+                })
+                .collect::<Vec<_>>()
+        },
+        || softmax::fit(x_train, task.y_train, task.classes, lam),
+    );
+    for (inside, lp, converged) in per_fold {
+        unconverged += usize::from(!converged);
         for (r, i) in inside.iter().enumerate() {
             oof.row_mut(*i).copy_from_slice(lp.row(r));
         }
     }
-    let m = softmax::fit(x_train, task.y_train, task.classes, lam);
     unconverged += usize::from(!m.converged);
     Reading { train: features(&oof, opts.variant), eval: features(&m.log_probs(x_eval), opts.variant), unconverged }
 }

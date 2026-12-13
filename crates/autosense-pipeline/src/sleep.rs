@@ -4,7 +4,7 @@
 use crate::anchors::{IdentitySide, Outcome, interval};
 use crate::candidates::Source;
 use crate::cohort::Cohort;
-use crate::gate::{AnchorReport, PlantedTruth, Seated, Verdict, assay_identity, assay_outcome};
+use crate::gate::{AnchorReport, OutcomeAssay, PlantedTruth, Seated, Verdict, assay_identity, assay_outcome_reusing};
 use crate::redundancy::{Redundancy, redundancy};
 use autosense::contract::{DELTA_BITS, M_MAX, alpha_adj};
 use autosense::error::{Code, Refusal, Result};
@@ -206,6 +206,12 @@ pub fn decide(reds: &[Redundancy], admitted_on: &[String], out: (Verdict, &str),
 /// each, conditional on `seated` and on every candidate admitted before it.
 /// Each result is appended to the ledger before the next test starts.
 pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], order: &[usize], truths: &Truths) -> Result<(Vec<CertRow>, Vec<usize>)> {
+    certify_with_readings(c, ledger, seated, cands, order, truths).map(|(rows, admitted, _)| (rows, admitted))
+}
+
+/// [`certify`], also returning the stage-one readings of the final panel (seated, then admitted, in order),
+/// computed through the same problem [`sufficiency_problem`] builds for Design-Train + Design-Select on Eval-Certify.
+pub fn certify_with_readings(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], order: &[usize], truths: &Truths) -> Result<(Vec<CertRow>, Vec<usize>, Vec<Vec<Reading>>)> {
     let (dt, ds, ec) = (c.rows(Split::DesignTrain), c.rows(Split::DesignSelect), c.rows(Split::EvalCertify));
     let train: Vec<usize> = dt.iter().chain(&ds).copied().collect();
     let prob = Outcome::new(classes(&c.y), &c.y, &c.group, train, ec.clone(), StackOpts::default());
@@ -217,17 +223,30 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
             "run scripts/planted_truth.py for the right number of alternatives",
         ));
     }
-    let mut panel: Vec<(&Cand, Vec<Reading>)> = seated.iter().map(|k| (k, prob.read(&k.reading))).collect();
+    let mut panel: Vec<(&Cand, Vec<Reading>)> = seated.par_iter().map(|k| (k, prob.read(&k.reading))).collect();
     let mut rows = Vec::new();
     let mut admitted = Vec::new();
+    // The seated panel's stage-two fit, carried from shot to shot: it changes only when a candidate is
+    // admitted, and then it is that shot's fit of the panel with the candidate.
+    let mut base_fit = None;
     for &i in order {
         let k = &cands[i];
         let shot = ledger.reserve_eval_shot(k.source.name())?.payload["shot"].as_u64().expect("a reserved shot carries its number");
-        let reds: Vec<Redundancy> = panel.iter().map(|(p, _)| redundancy(&k.reading, &p.reading, p.source.name(), &ds, &c.group, 17)).collect();
         let seated_out: Vec<Seated> = panel.iter().map(|(p, r)| Seated { name: p.source.name(), raw: &p.reading, readings: r }).collect();
         let seated_id: Vec<(&str, &Mat)> = panel.iter().map(|(p, _)| (p.source.name(), &p.reading)).collect();
-        let out = assay_outcome(&prob, &c.y, &c.group, &seated_out, k.source.name(), &k.reading, truths.outcome, 1000 + shot)?;
-        let id = assay_identity(&fit, &eval, &seated_id, k.source.name(), &k.reading, truths.identity, 2000 + shot)?;
+        // The outcome anchor, the identity anchor and the redundancy checks share no state; they run side by side.
+        let held_in = base_fit.take();
+        let (outcome, (id, reds)) = rayon::join(
+            || assay_outcome_reusing(&prob, &c.y, &c.group, &seated_out, k.source.name(), &k.reading, truths.outcome, 1000 + shot, held_in),
+            || {
+                rayon::join(
+                    || assay_identity(&fit, &eval, &seated_id, k.source.name(), &k.reading, truths.identity, 2000 + shot),
+                    || panel.par_iter().map(|(p, _)| redundancy(&k.reading, &p.reading, p.source.name(), &ds, &c.group, 17)).collect::<Vec<Redundancy>>(),
+                )
+            },
+        );
+        let (outcome, id) = (outcome?, id?);
+        let OutcomeAssay { report: out, reading: r_c, base_fit: held, with_c_fit } = outcome;
         let admitted_on: Vec<String> = [&out, &id].iter().filter(|r| r.verdict == Verdict::Admitted).map(|r| r.anchor.clone()).collect();
         let (verdict, reason) = decide(&reds, &admitted_on, (out.verdict, &out.reason), (id.verdict, &id.reason));
         let row = CertRow {
@@ -245,22 +264,39 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
         };
         ledger.append(EntryKind::EvalCertifyResult, &row.name, json!({ "m_max": M_MAX, "alpha_adj": alpha_adj(), "result": row }))?;
         if verdict == Verdict::Admitted {
-            panel.push((k, prob.read(&k.reading)));
+            panel.push((k, r_c));
             admitted.push(i);
+            base_fit = Some(with_c_fit);
+        } else {
+            base_fit = Some(held);
         }
         rows.push(row);
     }
-    Ok((rows, admitted))
+    Ok((rows, admitted, panel.into_iter().map(|(_, r)| r).collect()))
 }
 
 /// What the panel carries on the rows of `eval_split`, models fitted on
 /// `train_splits`; identity weights fitted on `fit_split`.
 pub fn sufficiency(c: &Cohort, panel: &[&Cand], train_splits: &[Split], fit_split: Split, eval_split: Split) -> Result<Sufficiency> {
-    let train: Vec<usize> = train_splits.iter().flat_map(|s| c.rows(*s)).collect();
-    let ev = c.rows(eval_split);
-    let prob = Outcome::new(classes(&c.y), &c.y, &c.group, train, ev.clone(), StackOpts::default());
+    let prob = sufficiency_problem(c, train_splits, eval_split);
     let readings: Vec<Vec<Reading>> = panel.par_iter().map(|k| prob.read(&k.reading)).collect();
-    let joint: Vec<&[Reading]> = readings.iter().map(Vec::as_slice).collect();
+    sufficiency_with(c, panel, &readings.iter().map(Vec::as_slice).collect::<Vec<_>>(), train_splits, fit_split, eval_split)
+}
+
+/// The outcome problem [`sufficiency`] reads instruments through: fitted on `train_splits`, scored on `eval_split`.
+/// Its stage-one readings of an instrument can be computed once and passed to [`sufficiency_with`] for any panel.
+pub fn sufficiency_problem(c: &Cohort, train_splits: &[Split], eval_split: Split) -> Outcome {
+    let train: Vec<usize> = train_splits.iter().flat_map(|s| c.rows(*s)).collect();
+    Outcome::new(classes(&c.y), &c.y, &c.group, train, c.rows(eval_split), StackOpts::default())
+}
+
+/// [`sufficiency`] from readings already computed through [`sufficiency_problem`] (one per panel instrument, in
+/// panel order): the same numbers, without reading any instrument again.
+pub fn sufficiency_with(c: &Cohort, panel: &[&Cand], joint: &[&[Reading]], train_splits: &[Split], fit_split: Split, eval_split: Split) -> Result<Sufficiency> {
+    assert_eq!(panel.len(), joint.len(), "one reading per panel instrument");
+    let prob = sufficiency_problem(c, train_splits, eval_split);
+    let ev = c.rows(eval_split);
+    let joint: Vec<&[Reading]> = joint.to_vec();
     let h = prob.eval_entropy();
     let (loss, unconverged) = if joint.is_empty() {
         // An empty panel predicts with the training prior.

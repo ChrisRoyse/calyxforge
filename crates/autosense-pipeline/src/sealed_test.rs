@@ -12,7 +12,7 @@
 use crate::anchors::{Outcome, interval};
 use crate::candidates::Source;
 use crate::cohort::Cohort;
-use crate::sleep::{Cand, Sufficiency, sufficiency};
+use crate::sleep::{Cand, Sufficiency};
 use autosense::error::{Code, Refusal, Result};
 use autosense::split::Split;
 use autosense::train_gate::{GateInput, train_gate_bounded};
@@ -195,12 +195,13 @@ pub fn score_panel_arm_full(c: &Cohort, arm: &PanelArm, train_splits: &[Split], 
         }
     }
     let panel: Vec<&Cand> = cands.iter().collect();
-    let suff = sufficiency(c, &panel, train_splits, fit_split, eval_split)?;
     let train: Vec<usize> = train_splits.iter().flat_map(|s| c.rows(*s)).collect();
     let ev = c.rows(eval_split);
     let classes = c.y.iter().max().map_or(2, |m| m + 1).max(2);
     let prob = Outcome::new(classes, &c.y, &c.group, train, ev, StackOpts::default());
     let readings: Vec<Vec<Reading>> = panel.par_iter().map(|k| prob.read(&k.reading)).collect();
+    // The same problem `sufficiency` builds, so its readings are these: each instrument is read once.
+    let suff = crate::sleep::sufficiency_with(c, &panel, &readings.iter().map(Vec::as_slice).collect::<Vec<_>>(), train_splits, fit_split, eval_split)?;
     let joint: Vec<&[Reading]> = readings.iter().map(Vec::as_slice).collect();
     let task = Task { classes, y_train: &prob.y_train, g_train: &prob.g_train, y_eval: &prob.y_eval };
     let (post, unconverged) = posteriors(&task, &joint, &prob.opts);

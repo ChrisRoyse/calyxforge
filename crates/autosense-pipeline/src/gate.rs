@@ -200,6 +200,32 @@ pub fn assay_outcome(
     truth: PlantedTruth,
     seed: u64,
 ) -> Result<AnchorReport> {
+    Ok(assay_outcome_reusing(prob, y, group, seated, cand_name, cand, truth, seed, None)?.report)
+}
+
+/// What [`assay_outcome_reusing`] computed that a caller can use again: the candidate's stage-one reading and
+/// the stage-two fits of the seated panel and of the panel with the candidate.
+pub struct OutcomeAssay {
+    pub report: AnchorReport,
+    pub reading: Vec<Reading>,
+    pub base_fit: autosense_assay::stack::PanelFit,
+    pub with_c_fit: autosense_assay::stack::PanelFit,
+}
+
+/// [`assay_outcome`], given the stage-two fit of `seated` if the caller already holds it (a fit is a fixed
+/// function of the panel's readings, so a held fit and a new one are the same numbers).
+#[allow(clippy::too_many_arguments)]
+pub fn assay_outcome_reusing(
+    prob: &Outcome,
+    y: &[usize],
+    group: &[usize],
+    seated: &[Seated],
+    cand_name: &str,
+    cand: &Mat,
+    truth: PlantedTruth,
+    seed: u64,
+    base_fit: Option<autosense_assay::stack::PanelFit>,
+) -> Result<OutcomeAssay> {
     let base: Vec<&[Reading]> = seated.iter().map(|s| s.readings).collect();
     let r_c = prob.read(cand);
     let mut with_c = base.clone();
@@ -207,53 +233,63 @@ pub fn assay_outcome(
     // The panel and the panel with the candidate are each fitted once and
     // reused as the base of every gain below; a fit does not depend on what it
     // is compared with, so the numbers are those of fitting each time.
-    let (base_fit, with_c_fit) = rayon::join(|| prob.fit(&base), || prob.fit(&with_c));
+    let (base_fit, with_c_fit) = rayon::join(|| base_fit.unwrap_or_else(|| prob.fit(&base)), || prob.fit(&with_c));
     let (gain, mut unconverged) = prob.gain_between(&base_fit, &with_c_fit)?;
     let mut controls = Vec::new();
 
-    // Every control is independent of the others, so they run side by side.
-    // Results are gathered in a fixed order; nothing depends on scheduling.
-    let zeros: Vec<(Control, usize)> = known_zero_blocks(cand, seated.first().map(|s| s.raw), seed)
-        .par_iter()
-        .map(|(name, block)| -> Result<_> {
-            let r = prob.read(block);
-            let mut joint = with_c.clone();
-            joint.push(&r);
-            let (iv, u) = prob.gain_between(&with_c_fit, &prob.fit(&joint))?;
-            Ok((control(name, Expect::Zero, None, &iv), u))
-        })
-        .collect::<Result<_>>()?;
-
+    // Every control is independent of the others, so all of them (known zeros, planted, lens, permutation)
+    // run side by side. Results are gathered in a fixed order; nothing depends on scheduling.
+    let zeros_job = || -> Result<Vec<(Control, usize)>> {
+        known_zero_blocks(cand, seated.first().map(|s| s.raw), seed)
+            .par_iter()
+            .map(|(name, block)| -> Result<_> {
+                // The copy control is the candidate itself: its reading is the candidate's, already computed.
+                let own;
+                let r = if name == "known_zero:copy" { &r_c } else { own = prob.read(block); &own };
+                let mut joint = with_c.clone();
+                joint.push(r);
+                let (iv, u) = prob.gain_between(&with_c_fit, &prob.fit(&joint))?;
+                Ok((control(name, Expect::Zero, None, &iv), u))
+            })
+            .collect()
+    };
     // Planted: d * onehot(y) + standard normal noise, one coordinate per class.
-    let planted: Vec<(Control, Control, usize)> = [("weak", PLANTED_WEAK_D, truth.weak_bits), ("strong", PLANTED_STRONG_D, truth.strong_bits)]
-        .par_iter()
-        .map(|(label, d, t)| -> Result<_> {
-            let mut m = gaussian(y.len(), prob.classes, seed ^ d.to_bits());
-            y.iter().enumerate().for_each(|(i, c)| m.row_mut(i)[*c] += d);
-            let r = prob.read(&m);
-            let (alone, u1) = prob.gain(&[], &[&r])?;
-            let mut joint = base.clone();
-            joint.push(&r);
-            let (cond, u2) = prob.gain_between(&base_fit, &prob.fit(&joint))?;
-            Ok((
-                control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(*t), &alone),
-                control(&format!("planted:{label}:conditional"), Expect::Positive, None, &cond),
-                u1 + u2,
-            ))
-        })
-        .collect::<Result<_>>()?;
-
+    let planted_job = || -> Result<Vec<(Control, Control, usize)>> {
+        [("weak", PLANTED_WEAK_D, truth.weak_bits), ("strong", PLANTED_STRONG_D, truth.strong_bits)]
+            .par_iter()
+            .map(|(label, d, t)| -> Result<_> {
+                let mut m = gaussian(y.len(), prob.classes, seed ^ d.to_bits());
+                y.iter().enumerate().for_each(|(i, c)| m.row_mut(i)[*c] += d);
+                let r = prob.read(&m);
+                let mut joint = base.clone();
+                joint.push(&r);
+                let ((alone, u1), (cond, u2)) = {
+                    let (a, b) = rayon::join(|| prob.gain(&[], &[&r]), || prob.gain_between(&base_fit, &prob.fit(&joint)));
+                    (a?, b?)
+                };
+                Ok((
+                    control(&format!("planted:{label}:standalone_recovery"), Expect::Recovery, Some(*t), &alone),
+                    control(&format!("planted:{label}:conditional"), Expect::Positive, None, &cond),
+                    u1 + u2,
+                ))
+            })
+            .collect()
+    };
     let permuted = Outcome::new(prob.classes, &permute_labels(y, group, seed ^ 0xBEEF), group, prob.train_rows.clone(), prob.eval_rows.clone(), prob.opts.clone());
-    let (lens, perm) = rayon::join(
-        || -> Result<_> {
-            let r = prob.read(&gaussian(y.len(), cand.cols.max(1), seed ^ 0xA11CE));
-            prob.gain(&[], &[&r])
-        },
-        || -> Result<_> {
-            let r = permuted.read(cand);
-            permuted.gain(&[], &[&r])
-        },
-    );
+    let lens_perm_job = || {
+        rayon::join(
+            || -> Result<_> {
+                let r = prob.read(&gaussian(y.len(), cand.cols.max(1), seed ^ 0xA11CE));
+                prob.gain(&[], &[&r])
+            },
+            || -> Result<_> {
+                let r = permuted.read(cand);
+                permuted.gain(&[], &[&r])
+            },
+        )
+    };
+    let (zeros, (planted, (lens, perm))) = rayon::join(zeros_job, || rayon::join(planted_job, lens_perm_job));
+    let (zeros, planted) = (zeros?, planted?);
     let ((lens_iv, lens_u), (perm_iv, perm_u)) = (lens?, perm?);
 
     for (c, u) in zeros {
@@ -284,7 +320,7 @@ pub fn assay_outcome(
             gain.mean, gain.lower, gain.upper
         );
     }
-    Ok(AnchorReport {
+    let report = AnchorReport {
         train_fit_bits: Some(train_fit_bits),
         fingerprint_detected,
         anchor: "outcome".into(),
@@ -298,7 +334,8 @@ pub fn assay_outcome(
         reason,
         unconverged_fits: unconverged,
         reported_only_controls: Vec::new(),
-    })
+    };
+    Ok(OutcomeAssay { report, reading: r_c, base_fit, with_c_fit })
 }
 
 /// Permutes labels across lineage groups when every group has one label (so
