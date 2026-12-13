@@ -1,7 +1,7 @@
 # ME-JEPA-Code.v5: predeclaration
 
 DRAFT, written 2026-12-13. No v5 cohort, split, reading or label exists yet. The v5 oracle record is being written
-(image built, base audit running); no split has been assigned and no sense has read a label. The owner asked for the
+(image built, base audit done, mutant runs under way); no split has been assigned and no sense has read a label. The owner asked for the
 design with the highest probability of success and left the choices to me; every choice and its reason is below.
 
 Two design studies read **v4's spent rows**: v4's sealed split, opened once on 2026-12-13, and its Eval-Certify rows.
@@ -37,15 +37,16 @@ is computed and reported for every arm and is expected to refuse.
 * **Image.** `autosense-code-oracle:v5`, from `code/Dockerfile.v5`. It is v4's environment, with the same base image
   digest and pins, and a new corpus.
 * **Packages.** 122 packages, resolved by `scripts/resolve_packages.py` from `code/candidates_v5.txt` and
-  `code/candidates_v5b.txt`. None was in the v2, rehearsal, v3 or v4 corpus. __ passed the base audit.
+  `code/candidates_v5b.txt`. None was in the v2, rehearsal, v3 or v4 corpus. 58 passed the base audit (`var/logs/v5_oracle_base.log`): a repeatable suite with ≥ 20 passing tests, under 40 s, and ≤ 5% failing on untouched code, as in v4.
 * **Cohort build.** Uncollectable test files are left out, as in v4. `build_cohort.py --max-per-function 8` and the
   label classes are also as in v4.
 * **Split by function, as in v4.** The certificate is about P, the unseen functions of these packages, not about new
   packages.
   - A split by package would make a stronger claim, but it is a harder test.
   - The owner asked for the highest probability of success, so the scope stays as in v4, and is stated in §8.
-  - More packages (v4 had 52) make the claim cover more code. They also make P larger, which is where v4's test was
-    short of power.
+  - More packages (58 against v4's 52) make the claim cover more code and give more unseen functions. On v4, the
+    sealed test rejected at tighter certified thresholds but not at the one v4 served (§7). More functions can only
+    help it; how much is not computed here.
 
 ### 2.1 The seal seed (judge J2)
 
@@ -102,8 +103,15 @@ Everything in v4 §4 stands unchanged:
 - It is coded in `autosense::selective::serve_index`. It is tested on v4's own sequence: the loosest rule picks
   index 4, the margin rule index 2.
 
-**Why.** The loosest certified threshold sits closest to the 0.05 ceiling, which is where the sealed test has the
-least power. The 0.45 margin keeps the sealed served share away from 0.40. The evidence is in §7.
+**Why.**
+- The reason holds without v4's data. The betting statistic gains, per served row, in proportion to how far the
+  served risk sits below 0.05. The loosest certified threshold is, by construction, the one whose served risk is
+  nearest 0.05, so on a fresh sample it is the threshold least likely to reject again.
+- The 0.45 margin keeps the sealed served share away from 0.40.
+- The rule changes no criterion, level or population. It can only pick among thresholds the calibration has already
+  certified, so the guarantee is unchanged whatever data informed it.
+- v4's spent rows are the evidence that the effect is large enough to matter (§7). That is a look at outcomes, so
+  it is disclosed there.
 
 ## 5. Forecasts (J6, Brier-scored after the seal)
 
@@ -139,6 +147,18 @@ As in v4 §6:
 J3 changes: it is a clean clone tested on the build host, not GitHub Actions (no paid services). It runs the full
 workspace tests, the planted faults in the tier, and the known answers for reveal and fork replay. J4 is extended
 to recompute the margin rule's choice from the calibration's sequence. J5's brief is mine.
+
+### 6.1 What J5 raised on the first draft, and what changed
+
+J5 read the first draft with v4's predeclaration and report. Verbatim: `var/review/predeclaration_v5/` on the build
+host. Verdict: REVISE, with no high-severity finding.
+
+| finding | severity | done |
+|---|---|---|
+| The margin rule and its 0.45 were chosen after seeing v4's sealed rows (goalpost) | medium | Kept, disclosed. §4 now gives the reason, which holds without v4's data. The rule changes no criterion, level or population, and is fixed before any v5 data. J5's alternative was to choose the rule on a held-out design split; v5's design splits do not exist yet, and choosing it on them would be a look at v5 itself. |
+| Package-level correlation can make the function bootstrap optimistic | medium | Unchanged. The criterion that decides is the betting test, which does not assume independence (v4 §4). The package bootstrap is reported, and F8 forecasts it. |
+| J5's brief is mine | low | Unchanged, disclosed (§6). |
+| "v4's test was short of power" is stated without a power analysis | low | Reworded in §2 to what §7 shows; no power figure is claimed. |
 
 ## 7. The design studies on v4's spent rows
 
