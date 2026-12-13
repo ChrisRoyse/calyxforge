@@ -29,7 +29,8 @@ build-from-trace)   # the rest of build, after a trace stage that stopped (2026-
   # sqlitedict: its suite passed under fork replay in the full run and failed in the determinism probe's repeat
   # (test_cancel_iterate; the package runs a background thread). Same rule as the other four: traced without fork replay.
   export NO_FORK=sqlitedict
-  $S trace; $S baseline ;;
+  # senses again: the static and exec readings went with senses_a when it was cleared for a re-trace (2026-12-12, D25).
+  $S senses; $S trace; $S baseline ;;
 arm3a)
   MAX_SHOTS=18 $S sleep a ;;
 tracka)
