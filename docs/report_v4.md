@@ -9,6 +9,11 @@ judge is named. Nobody outside has rerun any of it.
 **v4 did not reach its goal.** The goal was a code predictor that is **unlocked and verified** (predeclaration
 §1).
 
+**No confirmatory claim is made.** The predeclared criterion was for Arm 3a, and Arm 3a was never calibrated. The
+procedure as frozen stopped at shot 14 with no unlock. Everything after that is post-hoc, including the unlock
+below. The sealed figures are a clean test of one arm, but that arm was chosen after seeing Eval-Certify results
+for other arms. Read them as a lead for a predeclared v5, not as evidence for v4's goal.
+
 - **Unlocked: yes, but on a different arm than predeclared.** The partial tier was unlocked on Eval-Certify for
   arm3c. arm3c is an arm added after Eval-Certify results had been seen (D27).
 - **Sealed criterion: not met.** On Sealed-Final the same predictor and threshold served 57.9% of queries. Risk
@@ -30,19 +35,26 @@ judge is named. Nobody outside has rerun any of it.
 | | value | criterion | met |
 |---|---|---|---|
 | served coverage | 0.579 (2,150 of 3,714) | ≥ 0.40 | yes |
-| risk among served, cluster bootstrap over functions, 99.9% upper | 0.0490 (point 0.0307) | ≤ 0.05 | yes, by 0.001 |
+| risk among served, cluster bootstrap over functions, 99.9% upper | 0.0490 (point 0.0307) | ≤ 0.05 | yes, by 0.001; see note |
 | finite-sample betting test, α = 0.001 | p = 0.0043, does not reject | must reject | **no** |
 | same, packages resampled (J4, 48 packages served) | upper 0.0530 | reported; the headline must say if > 0.05 | **it is** |
 | one row per function | 7 wrong of 312, Clopper-Pearson upper 0.062 | reported | — |
 
+Note on the bootstrap row: the percentile bootstrap that far in the tail has no finite-sample guarantee (the
+predeclaration says so), so a margin of 0.001 carries little weight. The betting test is the criterion that
+decides, and it fails.
+
 **The served region is easy.** A predictor that always gives the majority class there is right 93.3% of the time.
-arm3c is right 96.9% of the time (95.1–98.4%), and the served region carries 0.086 certified bits of its 0.356 bits
+arm3c is right 96.9% of the time (95.1–98.4%: the same cluster bootstrap over the 504 served functions, 20,000
+resamples, 99.9%), and the served region carries 0.086 certified bits of its 0.356 bits
 of entropy. What the tier mostly does is find the queries whose answer is the common one.
 
 **The Ward guard served nothing.** Its load-bearing slots were hsic_replay and hsic_reveal. Under AllRequired it
 served 0 of the 2,150 tier-served answers: 2,031 were refused as claims no slot can separate, and 119 by the guard.
-k-of-m, reported beside it (D27): k = 1 of 2 would serve 32, 26 of them right, at a false-accept rate of 0.102,
-above the 0.03 target.
+k-of-m, reported beside it (D27): k = 1 of 2 would serve 32, 26 of them right, at a false-accept rate of 0.102.
+That is above 0.03, the guard's per-slot false-accept target. The target is a Calyx Ward constant
+(`autosense_ward::TARGET_FAR`), fixed before v3 and not set in the predeclaration. Rates are over the sealed
+rows: every wrong label of every row, and the true label of every row.
 
 ## 2. What happened, in order
 
@@ -76,8 +88,8 @@ above the 0.03 target.
   confirmatory.
 - The sealed split was not touched until step 8, so the sealed figures are a clean test of **the arm that was
   calibrated**. But that arm was chosen after seeing Eval-Certify results for other arms.
-- Two arms were scored on the seal. arm3c is the only one with a tier, so there is no second tier result to pick
-  from.
+- Four arms were scored on the seal (arm3a, arm3c, arm2, Arm 1). Only arm3c has a calibrated tier, so there was
+  one tier result and none to choose between.
 
 ## 4. Kernel
 
@@ -127,7 +139,7 @@ Brier: **0.268 as written**, worse than forecasting 0.5 for everything (0.25); *
 | J2, drand round 6721697 | the split; I did not choose the sealed functions |
 | J3, fresh clone on the build host | at ecc3b09: all tests pass, 13 of 13 planted faults in the tier killed, known answers for fork replay and reveal match in the image. My machine, not GitHub Actions. |
 | J4, `judge_numbers.py` | calibration 30 of 30 checks agree; sealed 36 of 36 agree; confseq confirms; package bootstrap upper 0.0530 |
-| J5, Qwen4-35B with my brief | its review of this report is in `var/review/final/` on the build host and in the #3 comment that posts it |
+| J5, Qwen4-35B (Alibaba's model; **the adversarial brief is mine**, so it is not an independent judge of what to look for) | REVISE (§8) |
 | J6, the calendar | §5 |
 
 No human other than the owner has rerun anything.
@@ -142,3 +154,22 @@ No human other than the owner has rerun anything.
   standard the predeclaration set, and not across packages.
 - **The Ward guard as built cannot serve on this panel**, under AllRequired or k-of-m.
 - **The kernel did not shrink.**
+
+## 8. J5's review of this report, and what was changed
+
+J5 (Qwen4-35B, my brief) read the first version of this report with the predeclaration and returned **REVISE**.
+Verbatim: `var/review/final/review_20261213T153019Z.json` on the build host, posted on #3.
+
+| J5 finding | severity | done |
+|---|---|---|
+| D27 moved the unlock to an arm added after Eval-Certify results; the criterion named Arm 3a | high | Accepted. §1 now states that no confirmatory claim is made. It cannot be fixed by re-running: the seal is spent. |
+| D26 changed the admission rule after Eval-Certify results | high | Accepted, same answer. As frozen, the procedure ends at shot 14 with no unlock. |
+| `reveal` approaches the label's mechanism and was never audited row by row | medium | Open. No audit was run. A v5 should predeclare one, for example how far reveal × entry alone predicts the label on design rows. |
+| the 0.03 Ward target is unsourced | medium | Sourced in §1. |
+| a 0.001 bootstrap margin in the far tail means little | medium | Accepted; note added in §1. The betting test decides, and it failed. |
+| J5 is listed without saying its brief is mine | medium | Stated in §6. |
+| the accuracy interval's construction is not stated | low | Stated in §1. |
+| "two arms were scored" is wrong | low | Corrected: four. |
+| the betting test's argument does not say what happens if m_t > 1 | low | The code (`selective.rs`) returns p = 0, because the rest of the population would have to average above the largest possible value, so H0 is false. It places no bet when m_t ≤ 0. Since u ≤ 1/(1 + r) < 1, the bound on λ_t is always defined. |
+
+The revised report was not sent back to J5.
