@@ -783,7 +783,7 @@ fn selective_probe(common: &Common, arm: &str, report: &Path, sealed_draw_arithm
     let c = Cohort::load(&common.data, &store, &common.dataset, Role::Selector, &[Split::DesignTrain, Split::DesignSelect])?;
     let (cb, cands, name) = selective_inputs(common, &c, arm)?;
     let grid = design_grid(&cb, &cands)?;
-    let draw = if sealed_draw_arithmetic {
+    let mut draw = if sealed_draw_arithmetic {
         let mut d = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
         // Design-Select may hold more functions than the unseen splits; the exercise needs N >= n.
         let n = cb.rows(Split::DesignSelect).iter().map(|i| cb.group[*i]).collect::<std::collections::BTreeSet<_>>().len();
@@ -792,6 +792,7 @@ fn selective_probe(common: &Common, arm: &str, report: &Path, sealed_draw_arithm
     } else {
         autosense_pipeline::selective_tier::Draw::design()
     };
+    draw.serve = serve_rule_from_env()?;
     let (mut cal, cert) = calibrate(&cb, &cands, &grid, cb.rows(Split::DesignTrain), cb.rows(Split::DesignSelect), alpha(), draw)?;
     std::fs::write(report.with_extension("rows.jsonl"), cal["rows_jsonl"].as_str().unwrap_or_default()).map_err(io)?;
     cal.as_object_mut().map(|o| o.remove("rows_jsonl"));
@@ -800,6 +801,15 @@ fn selective_probe(common: &Common, arm: &str, report: &Path, sealed_draw_arithm
         "dataset": common.dataset, "arm": name, "grid": grid, "calibration_on_design_select": cal, "gate_if_this_were_eval_certify": match gate { Ok(g) => json!(g), Err(r) => json!(r) } });
     std::fs::write(report, serde_json::to_vec_pretty(&body).map_err(io)?).map_err(io)?;
     Ok(json!({ "status": "selective-probe", "arm": body["arm"], "start": body["grid"]["start"], "certified": body["calibration_on_design_select"]["certified"], "gate": body["gate_if_this_were_eval_certify"] }))
+}
+
+/// SERVE_RULE=margin: the v5 serving rule (predeclaration v5). Unset or loosest: v4's, the loosest certified threshold.
+fn serve_rule_from_env() -> Result<autosense::selective::ServeRule> {
+    match std::env::var("SERVE_RULE").as_deref() {
+        Ok("margin") => Ok(autosense::selective::ServeRule::Margin),
+        Ok("loosest") | Err(_) => Ok(autosense::selective::ServeRule::Loosest),
+        Ok(other) => Err(Refusal::new(Code::ErrValidation, format!("SERVE_RULE={other}"), "use margin or loosest")),
+    }
 }
 
 fn selective_subject(arm: &str) -> String {
@@ -830,12 +840,7 @@ fn selective_calibrate(common: &Common, arm: &str, report: &Path) -> Result<Valu
     // The calibration functions are a without-replacement draw from the functions the design-fitted predictor
     // never saw (Eval-Certify and Sealed-Final), read in an order fixed by the seal seed (predeclaration v4, section 4).
     let mut draw = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
-    // SERVE_RULE=margin: the v5 serving rule (predeclaration v5). Unset: v4's, the loosest certified threshold.
-    draw.serve = match std::env::var("SERVE_RULE").as_deref() {
-        Ok("margin") => autosense::selective::ServeRule::Margin,
-        Ok("loosest") | Err(_) => autosense::selective::ServeRule::Loosest,
-        Ok(other) => return Err(Refusal::new(Code::ErrValidation, format!("SERVE_RULE={other}"), "use margin or loosest")),
-    };
+    draw.serve = serve_rule_from_env()?;
     let (mut cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha(), draw)?;
     let rows_file = cal["rows_jsonl"].as_str().unwrap_or_default().to_owned();
     cal.as_object_mut().map(|o| o.remove("rows_jsonl"));

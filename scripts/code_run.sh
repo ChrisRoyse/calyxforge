@@ -105,7 +105,7 @@ trackc)
     $BIN/autosense-run assay-sleep "${C[@]}" --proposals "$RUN/llm/gen_$g/proposals" --panel "$RUN/panel_b/arm3b.json" --planted-truth "$RUN/planted_truth.json" --report "$RUN/sleep_arm3b_g$g.json" ${ORDER:+--order $ORDER} ${MAX_SHOTS:+--max-shots $MAX_SHOTS} | cut -c1-500; echo
   done
   ;;
-kernel|gate|dryrun|arm1try|sealed|selective)
+kernel|gate|dryrun|arm1try|sealed|selective|selprobe)
   # These need the binary built with the kernel and ward features.
   KB=${KB:-target-kernel/release/autosense-run}
   ARMS="arm2=$RUN/syntax:unadmitted"
@@ -135,6 +135,8 @@ kernel|gate|dryrun|arm1try|sealed|selective)
     fi ;;
   gate) for p in panel/arm3a panel_b/arm3b panel_n/arm3a_noreplay panel_c/arm3c; do [ ! -f "$RUN/$p.json" ] || { $KB gate-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/gate_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   dryrun) $KB dry-run-arms "${C[@]}" --arms "$ARMS" ${CEIL:+--accept-error-ceiling $CEIL} ${SELECTIVE:+--selective $SELECTIVE} --report "$RUN/dry_run.json" | cut -c1-1500; echo ;;
+  selprobe) # Design splits only (no shot): the D22 procedure with Design-Select standing in for Eval-Certify, per arm.
+    for p in panel/arm3a panel_c/arm3c; do [ ! -f "$RUN/$p.json" ] || { $KB selective-probe "${C[@]}" --arm "$(basename $p)=$RUN/$p.json" --report "$RUN/selprobe_$(basename $p).json" | cut -c1-900; echo; }; done ;;
   selective) # D22 calibration, once per arm: CALIBRATION_SHOTS Eval-Certify shots each.
     for a in ${SELECTIVE//,/ }; do p=$(python3 -c 'import sys; print({"arm3a": "panel/arm3a", "arm3b": "panel_b/arm3b", "arm3c": "panel_c/arm3c"}[sys.argv[1]])' $a)
       $KB selective-calibrate "${C[@]}" --arm "$a=$RUN/$p.json" --report "$RUN/selective_$a.json" | cut -c1-900; echo; done ;;
