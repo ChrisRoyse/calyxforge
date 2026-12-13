@@ -15,6 +15,7 @@ import random
 import re
 import signal
 import sys
+import time
 
 
 class Timeout(BaseException):
@@ -23,6 +24,30 @@ class Timeout(BaseException):
 
 def alarm(_s, _f):
     raise Timeout()
+
+
+# Randomness the replayed call draws repeats: the untouched and the patched tree see the same draws for the same capture,
+# and so does a second run. `random` is seeded from the capture, and the operating system's randomness (os.urandom, and
+# through it SystemRandom, secrets, uuid4) is a counter hashed with it. Without this, a function that draws (dnspython's
+# message ids) read "diff" or "same" by chance (2026-12-12, D25 on #3).
+_key = [""]
+_draws = [0]
+
+
+def _urandom(n):
+    out = b""
+    while len(out) < n:
+        out += hashlib.sha256(f"autosense-replay|{_key[0]}|{_draws[0]}".encode()).digest()
+        _draws[0] += 1
+    return out[:n]
+
+
+CLOCK = 1767225600.0   # 2026-01-01T00:00Z. The wall clock is frozen too: dnspython stamps it into signed messages.
+
+
+def same_draws(key):
+    _key[0], _draws[0] = key, 0
+    random.seed(key)
 
 
 def show(out):
@@ -74,6 +99,11 @@ def main():
     sys.path.insert(0, os.path.join(root, src) if src != "." else root)
     out = {"calls": []}
     signal.signal(signal.SIGALRM, alarm)
+    os.urandom = _urandom
+    random._urandom = _urandom
+    time.time = lambda: CLOCK
+    time.time_ns = lambda: int(CLOCK) * 1_000_000_000
+    same_draws("import")   # module-level draws at import repeat too
     found = {}
 
     def resolve(module_rel, qualname):
@@ -89,7 +119,7 @@ def main():
         return found[key]
 
     sink = io.StringIO()
-    for module_rel, qualname, blob in json.load(open(caps_path)):
+    for i, (module_rel, qualname, blob) in enumerate(json.load(open(caps_path))):
         fn = resolve(module_rel, qualname)
         if fn is None:
             out["calls"].append("unusable:unbound")
@@ -115,7 +145,7 @@ def main():
             out["calls"].append("unusable:" + type(e).__name__)
             continue
         try:
-            random.seed(0)
+            same_draws(f"{i}|{module_rel}|{qualname}")
             with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 value = show(fn(*args, **kw))
                 res = "ok:" + value + ":" + show(vals)

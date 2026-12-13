@@ -32,10 +32,28 @@ LOCK = threading.Lock()
 UNTRACED_MAX = 0.01
 
 
-def sandbox(image, argv, stdin, timeout):
+# The replays run with address randomization off, so memory addresses repeat from run to run. Some functions return in
+# address order (v4: semantic-version's LegacySpec.__iter__ yields a set of objects hashed by id), and with randomization
+# on, that order changed between runs and so did their reading (2026-12-12, D25 on #3). Docker's default seccomp profile
+# refuses personality(ADDR_NO_RANDOMIZE). seccomp_replay.json is that default profile (moby/profiles main,
+# seccomp/default.json, sha256 3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406) with one rule added:
+# personality with argument 0x40000 (ADDR_NO_RANDOMIZE). Nothing else is opened; the network stays off.
+SECCOMP_REPLAY = os.path.join(HERE, "seccomp_replay.json")
+
+
+def sandbox(image, argv, stdin, timeout, fixed_addresses=False):
+    opt = ["--security-opt", "seccomp=" + SECCOMP_REPLAY] if fixed_addresses else []
+    run = ["setarch", "x86_64", "-R", *argv] if fixed_addresses else list(argv)
     cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,exec,size=1536m", "--cpus", "1", "--memory", "3g", "--pids-limit", "256",
-           "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", image, *argv]
+           "-e", "PYTHONHASHSEED=0", *opt, "-v", f"{HERE}:/tools:ro", image, *run]
     return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
+
+
+def addresses_repeat(image):
+    """Stop unless two sandboxes with fixed addresses run and put the same object at the same address."""
+    got = [sandbox(image, ["python", "-c", "print(id(object()))"], "", 120, fixed_addresses=True) for _ in range(2)]
+    if any(p.returncode != 0 for p in got) or got[0].stdout != got[1].stdout or not got[0].stdout.strip():
+        sys.exit("replay sandbox: addresses do not repeat with randomization off: " + " | ".join((p.stdout + p.stderr)[-200:] for p in got))
 
 
 def last_json(text):
@@ -172,6 +190,7 @@ def stage_trace(args):
 
 
 def stage_replay(args):
+    addresses_repeat(args.image)
     atoms, mutants = load_cohort(args)
     path = os.path.join(args.out, "replay.jsonl")
     done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
@@ -196,7 +215,7 @@ def stage_replay(args):
         if got_caps:
             req = {"package": ms[0]["package"], "captures": [[ms[0]["module"], ms[0]["qualname"], b] for _, b in got_caps], "patches": [{"id": m["id"], "patch": m["patch"]} for m in todo]}
             try:
-                p = sandbox(args.image, ["python", "/tools/senses_replay.py"], json.dumps(req), timeout=1800)
+                p = sandbox(args.image, ["python", "/tools/senses_replay.py"], json.dumps(req), timeout=1800, fixed_addresses=True)
                 for l in p.stdout.splitlines():
                     if l.startswith("{"):
                         r = json.loads(l)
@@ -225,6 +244,7 @@ ENTRY_TESTS_PER_FUNCTION = 40
 
 def stage_entry(args):
     """For each patch: replay what tests that reach its statement handed the package, on the untouched and the patched tree."""
+    addresses_repeat(args.image)
     atoms, mutants = load_cohort(args)
     path = os.path.join(args.out, "entry_replay.jsonl")
     done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
@@ -262,7 +282,7 @@ def stage_entry(args):
         rows, base = {}, None
         if caps:
             try:
-                p = sandbox(args.image, ["python", "/tools/senses_replay.py"], json.dumps({"package": pkg, "captures": caps, "patches": [{"id": m["id"], "patch": m["patch"]} for m in todo]}), timeout=3000)
+                p = sandbox(args.image, ["python", "/tools/senses_replay.py"], json.dumps({"package": pkg, "captures": caps, "patches": [{"id": m["id"], "patch": m["patch"]} for m in todo]}), timeout=3000, fixed_addresses=True)
                 for l in p.stdout.splitlines():
                     if l.startswith("{"):
                         r = json.loads(l)

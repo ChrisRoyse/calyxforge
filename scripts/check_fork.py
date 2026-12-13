@@ -59,5 +59,16 @@ except subprocess.TimeoutExpired:
     mocked = ["timeout"]
 if mocked != ["mocked:", "None", "plain:", "K.f"]:
     bad["mocked_function_lookup"] = (mocked or q.stderr[-200:], ["mocked:", "None", "plain:", "K.f"])
-print(json.dumps({"pytest_exit": p.returncode, "forks": got, "mocked_lookup": mocked, "mismatched": bad}))
+# A replayed function that draws randomness (v4: dnspython's message ids) must give the same reading on a second run,
+# or the untouched and patched calls read "diff" or "same" by chance. Known answer: two replays, same output.
+import base64, pickle
+with tempfile.TemporaryDirectory() as tmp:
+    open(os.path.join(tmp, "draw.py"), "w").write("import os, random, time, uuid\ndef draw(n):\n    return (os.urandom(4).hex(), random.random(), uuid.uuid4().hex, time.time())[:n]\n")
+    json.dump([["draw.py", "draw", base64.b64encode(pickle.dumps({"n": 4})).decode()]] * 2, open(os.path.join(tmp, "caps.json"), "w"))
+    runs = [subprocess.run([sys.executable, os.path.join(HERE, "..", "code", "replay_probe.py"), tmp, ".", os.path.join(tmp, "caps.json")], capture_output=True, text=True, cwd=tmp,
+                           env=dict(os.environ, PYTHONHASHSEED="0")).stdout.strip() for _ in range(2)]
+draws_repeat = runs[0] == runs[1] and runs[0].count('"ok:') == 2
+if not draws_repeat:
+    bad["replay_draws_repeat"] = (runs, "two equal outputs, two ok calls")
+print(json.dumps({"pytest_exit": p.returncode, "forks": got, "mocked_lookup": mocked, "replay_draws_repeat": draws_repeat, "mismatched": bad}))
 sys.exit(1 if bad or p.returncode != 0 else 0)

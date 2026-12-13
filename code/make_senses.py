@@ -108,7 +108,7 @@ def family_exec(args, atoms):
 
 
 # ---- trace and replay -------------------------------------------------------
-TRACE_TOOLS = ("trace_plugin.py", "trace_runner.py", "replay_probe.py", "senses_replay.py", "make_trace.py", "trace_features.py")
+TRACE_TOOLS = ("trace_plugin.py", "trace_runner.py", "replay_probe.py", "senses_replay.py", "make_trace.py", "trace_features.py", "seccomp_replay.json")
 
 
 def trace_arrays(trace_dir, atoms):
