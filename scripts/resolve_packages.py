@@ -122,7 +122,7 @@ def main():
         report.append({"name": name, "kept": why is None, "why": why})
         print(json.dumps(report[-1]), flush=True)
     with open(a.out, "w") as f:
-        f.write(f"# name version import_name   (resolved by scripts/resolve_packages.py from {args.candidates})\n")
+        f.write(f"# name version import_name   (resolved by scripts/resolve_packages.py from {a.candidates})\n")
         for n, v, i in kept:
             f.write(f"{n} {v} {i}\n")
     print(json.dumps({"candidates": len(report), "kept": len(kept)}))
