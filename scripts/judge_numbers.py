@@ -161,14 +161,27 @@ def main():
         pr = agrapa_p(statistic(per_function(crows, lam)), R / (1 + R), population, order_seed)
         check(f"threshold {lam:.6f}: the pipeline's p-value, recomputed", abs(pr - t["p_value"]) <= 1e-9 * max(abs(pr), 1e-300), [pr, t["p_value"]])
         decided.append({"threshold": lam, "pipeline_p": t["p_value"], "recomputed_p": pr, "confseq_p": pj, "pipeline_rejects": t["p_value"] <= alpha, "confseq_rejects": pj <= alpha})
-    # The pipeline's certificate must be what its own p-values give under the fixed-sequence rule.
-    own = None
-    for t in c["tested_in_order"]:
+    # The pipeline's certificate must be what its own p-values give under the fixed-sequence rule and, when the
+    # calibration names the v5 serving rule (predeclaration v5 section 4), that rule, written here from its definition:
+    # among the certified prefix, thresholds with coverage >= 0.45; the smallest p, ties to more coverage; else the last.
+    seq = c["tested_in_order"]
+    prefix = []
+    for t in seq:
         if t["p_value"] > alpha:
             break
-        own = t["threshold"]
+        prefix.append(t)
+    own = prefix[-1]["threshold"] if prefix else None
+    rule = c.get("serve_rule", "Loosest")
+    if rule == "Margin" and prefix:
+        wide = [t for t in prefix if t["coverage"] >= 0.45]
+        if wide:
+            own = min(wide, key=lambda t: (t["p_value"], -t["coverage"]))["threshold"]
+    elif rule not in ("Loosest", "Margin"):
+        check("the serving rule is one the predeclarations define", False, rule)
+    if "certified_prefix" in c:
+        check("the certified prefix is the fixed-sequence result of the reported p-values", c["certified_prefix"] == len(prefix), [c["certified_prefix"], len(prefix)])
     cert0 = c.get("certified")
-    check("the certified threshold is the fixed-sequence result of the reported p-values", (own is None and cert0 is None) or (own is not None and cert0 is not None and own == cert0["threshold"]),
+    check(f"the serving threshold is the {rule} rule's choice from the reported p-values", (own is None and cert0 is None) or (own is not None and cert0 is not None and own == cert0["threshold"]),
           {"from_p_values": own, "reported": cert0 and cert0["threshold"]})
     if cert0 is not None:
         cov0 = sum(max(r["p"], 1 - r["p"]) >= cert0["threshold"] for r in crows) / len(crows)
