@@ -1,0 +1,28 @@
+# v5 candidate package names (no versions). Same rule as v4: scripts/resolve_packages.py keeps a name only if its
+# latest release has an sdist with tests, no required dependency outside the image, and it was in none of the earlier
+# corpora (v2, v3, v4); the oracle audit then decides. v5 wants many more packages than v4's 52, so the split can be
+# drawn by package (the v4 certificate covered unseen functions of 52 packages, not unseen packages; report_v4 §1).
+# Names are a wide net of small pure-Python libraries; most will be refused, and every refusal is printed with its reason.
+roman numerals pyrsistent bidict bintrees pyskiplist bitstruct crcmod crc hexdump intelhex pyelftools
+iniconfig chardet soupsieve cssselect cssutils untangle dicttoxml xmljson xlsxwriter xlwt et-xmlfile unicodecsv pypdf
+msgpack cbor2 cbor py-ubjson bencode.py bencodepy u-msgpack-python jsonpickle dill cloudpickle serpent json-tricks jsons
+jsonpath jsonpath-ng pytoml qtoml pyhocon flatten-dict jsoncomment simplejson
+python-slugify unicode-slugify awesome-slugify word2number strsimpy pyspellchecker ftfy anyascii jaconv zhon pypinyin
+hanziconv pinyin romkan demoji wordninja lorem loremipsum petname coolname haikunator xkcdpass diceware markovify
+pyfiglet art colorama asciitree pptree terminaltables columnar prettytable python-json-logger structlog logzero
+pytz tzlocal delorean timeago durations timestring rfc3339 strict-rfc3339 datetime-truncate convertdate lunardate
+hijri-converter jdatetime persiantools korean-lunar-calendar cron-descriptor recurrent croniter python-crontab cronex
+deepmerge mergedeep jsonmerge dotmap easydict attrdict prodict dacite schematics jsonmodels multipledispatch overrides
+makefun fn pymonad seqtools pyfunctional
+parsimonious tatsu pegen modgrammar lrparsing parsley rply bashlex shellescape pyjsparser esprima rcssmin rjsmin jsmin
+csscompressor cssmin htmlmin markdown-it-py pandocfilters iniparse envparse everett confuse gitignore-parser editorconfig
+wcmatch pydot altgraph
+base32-crockford bech32 pybase62 base91 z85 ecdsa pydes pure25519 ed25519 passlib onetimepass pyqrcode segno
+python-barcode luhn publicsuffix2 publicsuffixlist ipcalc iptools macaddress ua-parser python-mimeparse multipart
+python-multipart purl rfc6266 werkzeug
+mpmath py-expression-eval mathparse primefac pyprimes dijkstar pathfinding euclid3 haversine pygeohash geohash2 mgrs
+utm s2sphere polyline gpxpy geomet pygeoif grapefruit colorzero coloraide
+distro filelock fasteners portalocker lockfile send2trash expiringdict cachy retrying backoff ratelimit ratelimiter
+pyrate-limiter pybreaker func-timeout stopit pydispatcher pypubsub zope.event events simpy plumbum pyserial
+pep440 pkginfo distlib appdirs pyxdg xdg bump2version bumpversion python-gnupg
+tempita sgmllib3k feedparser odfpy icalendar
