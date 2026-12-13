@@ -316,9 +316,25 @@ Everything runs on one workstation with one RTX 5090. No cloud model is inside t
 
 ## X. What was measured
 
-Three studies were run end to end. Each has a sealed split that was opened once. A fourth is running as this is written.
+Four studies were run end to end. Each has a sealed split that was opened once. The chart shows the first three; v4 is the table just below it.
 
 <img src="assets/readme/chart-measured.png" alt="Bar chart of certified bits on the sealed split against the bits there were to know. Real code: 1.562, 0.929, 0.918 and 0.187 of 3.309, all far short of the gate. Synthetic: 2.572 of 2.573 for the symbolic search, 0.000 for the language-model senses and for the frozen embedders." width="100%">
+
+**ME-JEPA-Code.v4** (sealed 2026-12-13): 3,714 sealed rows on 52 fresh packages, 14 classes, 3.295 bits to know. Full report: [`docs/report_v4.md`](docs/report_v4.md).
+
+| Arm | Senses | Accuracy (0.001 interval) | Calibration error | Certified bits, of 3.295 | Served |
+|---|---|---|---|---|---|
+| 3a: static, execution, replay and trace rulers, plus one learned reader | 13 | **0.648** (0.613 to 0.684) | 0.026 | 1.572 | no: insufficient bits |
+| 3c: eight learned encoders, trained to be independent of each other, no ruler | 8 | 0.620 (0.584 to 0.656) | 0.017 | 1.436 | partial tier only (below) |
+| 2: syntax baseline | 0 | 0.287 (0.255 to 0.320) | 0.021 | 0.156 | no: sensory gap |
+| 1: the 14B model alone | n/a | 0.125 (0.106 to 0.143) | 0.751 | n/a | ungated |
+
+- **Unlocked, not verified.** On pass/fail, arm 3c's tier served 57.9% of sealed queries with risk 0.031 among them, and a 99.9% upper bound of 0.049 against a limit of 0.05. The predeclared finite-sample test did not reject (p = 0.0043 against 0.001), and resampling whole packages puts the bound at 0.053. **By the rule written before the data, v4 is not verified.**
+- **The region it served is the easy one.** A guess of the most common answer is right 93.3% of the time there; the panel is right 96.9%.
+- **The first learned-only panel on real code.** Eight learned encoders, each charged for resembling the ones before it, passed every redundancy check and every control, and carried nearly as much as thirteen hand-written instruments. That arm was added after seeing results on the certification split, so it is a lead, not a proof.
+- **The runtime guard served nothing** (0 of 2,150), whether all slots must agree or only one.
+- **The kernel grew again:** 0.905 for the baseline, 0.954 and 0.910 for the two panels.
+- **Two rules were changed mid-run, both after looking.** As frozen, the procedure stopped at its 14th look with nothing admitted but one near-empty sense. Both changes, and what they cost, are on [#3](https://github.com/ChrisRoyse/calyxforge/issues/3).
 
 **ME-JEPA-Code.v3**: 3,321 sealed rows, 14 classes, 3.309 bits to know. Procedure predeclared in [#8](https://github.com/ChrisRoyse/calyxforge/issues/8), results in [#9](https://github.com/ChrisRoyse/calyxforge/issues/9).
 
@@ -363,7 +379,7 @@ Read that table with its caveat. The five winning senses are symbolic expression
 
 <img src="assets/readme/07-seal.jpg" alt="A small oak chest closed with a red wax seal on a stone table, beside an hourglass and a closed ledger. On the wall behind hangs a row of lit lanterns, each of a different make." width="100%">
 
-A fourth study, **ME-JEPA-Code.v4**, is in progress. It is on 52 fresh packages that none of the earlier studies touched.
+A fourth study, **ME-JEPA-Code.v4**, was run on 52 fresh packages that none of the earlier studies touched. Its seal was opened on 2026-12-13; the result is in section X.
 
 After the v3 refusal the standard was changed, and it was changed out loud, before any v4 data existed. The strict gate still runs and is still expected to refuse. Beside it there is now a second, smaller claim: on pass/fail, serve only where error is certified at 5% or less, refuse the rest with a typed refusal, and count it as unlocked only if at least 40% of sealed queries can be served that way. The v3 refusal stands unchanged.
 
@@ -374,7 +390,7 @@ What makes that more than a moved goalpost:
 - **An adversarial reviewer read the frozen predeclaration and said REVISE.** The document was not edited afterwards, because editing it after the seed was public would be the very thing it exists to prevent. The findings are posted beside it, unanswered ones included.
 - **Our own forecast that the strict gate passes is 5%.** Our forecast that the smaller claim is both unlocked and verified is 50%. Both will be scored as written.
 
-When the seal is opened the result goes here, whatever it is.
+**It opened on a "not verified".** The smaller claim was unlocked on the certification split and held its bootstrap bound on the sealed one, by 0.001. It failed the finite-sample test that was added to the rule precisely because a bootstrap that far in the tail promises nothing. The forecasts, scored as written, came out worse than saying 50% to everything (Brier 0.268 against 0.25).
 
 ## XII. Who wrote the judge?
 
@@ -408,7 +424,9 @@ In the winter after 1666, rabbis in Italy had pages cut out of their community r
 
 A blank page gets filled by someone. So this repository keeps its bad years. All of these are in the issues, beside what replaced them.
 
-- **The goal was not reached.** Two sealed code studies, two refusals at the gate.
+- **The goal was not reached.** Three sealed code studies, three refusals at the gate. The fourth also missed its smaller claim, by a finite-sample test.
+- **v4's frozen procedure stopped at its 14th look.** The weakest-first order seated a sense that is zero on 97% of rows, and the redundancy check could not be computed against it, so everything after was refused. The rule was changed after looking (D26), and a whole new arm was added after looking (D27). Neither is confirmatory.
+- **v4's forecasts were worse than a coin**, scored as written.
 - **The first code study failed its own first criterion.** Two and three senses admitted, where five were required.
 - **The kernel criterion failed** for the best panel. The suspected excuse, that our stand-in graph was to blame, was tested and falsified: the proposed fix made it worse.
 - **The first identity estimator was wrong.** It "admitted" a per-row nuisance at 1.5 bits. A new known-zero control was added because of it.
@@ -517,13 +535,13 @@ And one more, for this problem in particular: **when you are asked what the back
 | 4. Code oracle audit and baseline | done; the corpus is mutants of PyPI functions, not SWE-bench (ruling D13) |
 | 5. Automated invention on code | senses admitted; not sufficient |
 | 6. Sealed test, two-tier gate, console, artifact | run; **refused at the gate** |
-| v4: selective tier, revealability, fork replay, outside judges | **in progress; seal not yet opened** |
+| v4: selective tier, revealability, fork replay, outside judges, a learned-only arm | sealed; **unlocked, not verified** ([report](docs/report_v4.md)) |
 | A new domain: the unseen view | not started |
 | An independent rerun | not done by anyone |
 
 There is no license file yet. That is the owner's decision and it has not been made.
 
-If the fourth seal opens on another refusal, it will be written down here beside the others. If nobody ever cracks this, what stands is still worth having: a machine that knows when it cannot see, and says so.
+The fourth seal opened on another "not yet". It is written down here beside the others. If nobody ever cracks this, what stands is still worth having: a machine that knows when it cannot see, and says so.
 
 ## The papers behind it
 
