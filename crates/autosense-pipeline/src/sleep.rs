@@ -175,6 +175,33 @@ pub struct Truths {
     pub identity_alternatives: usize,
 }
 
+/// The admission decision for one candidate, from its redundancy checks against the seated instruments and its
+/// two anchor verdicts (each computed conditional on every seated instrument).
+///
+/// REDUNDANT with any seated instrument refuses. An UNRESOLVED check (the interval on the correlation reaches
+/// rho_max, or a statistic could not be computed) no longer refuses a candidate admitted on an anchor: that
+/// anchor's gain is certified conditional on the seated instruments, which already shows the candidate carries
+/// information they do not (D26 on #3, 2026-12-13: v4 arm3a seated `doctest`, zero on 97% of rows; its
+/// pair-similarity reading was constant in most bootstrap draws, every later interval was [0, 1], and every later
+/// candidate was refused whatever its conditional gain). Without an admitted anchor it still reads UNDERPOWERED.
+pub fn decide(reds: &[Redundancy], admitted_on: &[String], out: (Verdict, &str), id: (Verdict, &str)) -> (Verdict, String) {
+    let unresolved = reds.iter().filter(|r| r.verdict == "UNRESOLVED").map(|r| r.against.as_str()).collect::<Vec<_>>();
+    if let Some(r) = reds.iter().find(|r| r.verdict == "REDUNDANT") {
+        (Verdict::NotAdmitted, format!("REDUNDANT with {}{}", r.against, if r.monotone_twin { " (REDUNDANT_MONOTONE_TWIN)" } else { "" }))
+    } else if !admitted_on.is_empty() {
+        let note = if unresolved.is_empty() { String::new() } else { format!("; redundancy UNRESOLVED against {}, gain conditional on it certified (D26)", unresolved.join(", ")) };
+        (Verdict::Admitted, format!("admitted on: {}{note}", admitted_on.join("; ")))
+    } else if !unresolved.is_empty() {
+        (Verdict::Underpowered, "redundancy interval spans rho_max".to_string())
+    } else if out.0 == Verdict::NotAdmitted && id.0 == Verdict::NotAdmitted {
+        (Verdict::NotAdmitted, format!("outcome: {}; identity: {}", out.1, id.1))
+    } else if out.0 == Verdict::ControlFailed || id.0 == Verdict::ControlFailed {
+        (Verdict::ControlFailed, format!("outcome: {}; identity: {}", out.1, id.1))
+    } else {
+        (Verdict::Underpowered, format!("outcome: {}; identity: {}", out.1, id.1))
+    }
+}
+
 /// Certifies `order` (indices into `cands`) on Eval-Certify, one ledger shot
 /// each, conditional on `seated` and on every candidate admitted before it.
 /// Each result is appended to the ledger before the next test starts.
@@ -202,21 +229,7 @@ pub fn certify(c: &Cohort, ledger: &Ledger, seated: &[Cand], cands: &[Cand], ord
         let out = assay_outcome(&prob, &c.y, &c.group, &seated_out, k.source.name(), &k.reading, truths.outcome, 1000 + shot)?;
         let id = assay_identity(&fit, &eval, &seated_id, k.source.name(), &k.reading, truths.identity, 2000 + shot)?;
         let admitted_on: Vec<String> = [&out, &id].iter().filter(|r| r.verdict == Verdict::Admitted).map(|r| r.anchor.clone()).collect();
-        let redundant = reds.iter().find(|r| r.verdict == "REDUNDANT");
-        let unresolved = reds.iter().any(|r| r.verdict == "UNRESOLVED");
-        let (verdict, reason) = if let Some(r) = redundant {
-            (Verdict::NotAdmitted, format!("REDUNDANT with {}{}", r.against, if r.monotone_twin { " (REDUNDANT_MONOTONE_TWIN)" } else { "" }))
-        } else if !admitted_on.is_empty() && !unresolved {
-            (Verdict::Admitted, format!("admitted on: {}", admitted_on.join("; ")))
-        } else if unresolved {
-            (Verdict::Underpowered, "redundancy interval spans rho_max".to_string())
-        } else if out.verdict == Verdict::NotAdmitted && id.verdict == Verdict::NotAdmitted {
-            (Verdict::NotAdmitted, format!("outcome: {}; identity: {}", out.reason, id.reason))
-        } else if out.verdict == Verdict::ControlFailed || id.verdict == Verdict::ControlFailed {
-            (Verdict::ControlFailed, format!("outcome: {}; identity: {}", out.reason, id.reason))
-        } else {
-            (Verdict::Underpowered, format!("outcome: {}; identity: {}", out.reason, id.reason))
-        };
+        let (verdict, reason) = decide(&reds, &admitted_on, (out.verdict, &out.reason), (id.verdict, &id.reason));
         let row = CertRow {
             name: k.source.name().into(),
             sha256: k.source.sha256(),

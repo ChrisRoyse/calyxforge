@@ -4,9 +4,11 @@
 #   build     audit + cohort (at most 8 rows per function) + seal (SEAL_SEED from the drand round named in the
 #             predeclaration), planted truths, every reading (syntax, static, exec, trace with reveal and fork replay),
 #             baseline, collisions
-#   arm3a     assay the deterministic candidates into panel arm3a              (at most 18 Eval-Certify shots)
-#   tracka    learned encoders and cross-fitted readers, assayed into arm3a    (at most 10 shots)
-#   trackc    three generations of the local 14B proposer into panel arm3b     (at most 4 shots per generation, 12 in all)
+#   arm3a     assay the deterministic candidates into panel arm3a              (at most 18 Eval-Certify shots; 14 spent)
+#   arm3a-d26 the same candidates again under D26 (#3), after arm3a admitted one (at most 13 shots)
+#   tracka    learned encoders and cross-fitted readers, assayed into arm3a    (at most 5 shots; 10 before D26)
+#   trackc    two generations of the local 14B proposer into panel arm3b       (at most 4 shots per generation, 8 in all;
+#             three and 12 before D26)
 #   measure   kernel (concatenated, as predeclared; rank-fused beside it), Ward probe
 #   selective the D22 calibration of arm3a on Eval-Certify                     (exactly 10 shots)
 #   rehearse  dry run of every arm with the tier on Eval-Certify; Arm 1 on 40 Design-Train queries under the sealed settings
@@ -33,11 +35,17 @@ build-from-trace)   # the rest of build, after a trace stage that stopped (2026-
   $S senses; $S trace; $S baseline ;;
 arm3a)
   MAX_SHOTS=18 $S sleep a ;;
+arm3a-d26)
+  # D26 (#3, 2026-12-13). arm3a spent 14 shots and admitted doctest alone; the 13 others were refused on a redundancy
+  # interval of [0, 1] against it. Its report stays as written (sleep_arm3a_a.json); this one goes beside it.
+  # Shots after D26, by the owner's choice: 14 spent + 13 here + 5 Track A + 8 Arm 3b + 10 calibration = 50.
+  [ -f "$RUN/sleep_arm3a_a.json" ] && [ ! -e "$RUN/sleep_arm3a_a_d26.json" ] || { echo "needs arm3a's report, and no D26 report yet"; exit 2; }
+  MAX_SHOTS=13 REPORT=$RUN/sleep_arm3a_a_d26.json $S sleep a ;;
 tracka)
   $S tracka
-  MAX_SHOTS=10 $S sleep t ;;
+  MAX_SHOTS=5 $S sleep t ;;
 trackc)
-  MAX_SHOTS=4 $S trackc 3 ;;
+  MAX_SHOTS=4 $S trackc 2 ;;
 measure)
   $S kernel; $S gate ;;
 selective)
