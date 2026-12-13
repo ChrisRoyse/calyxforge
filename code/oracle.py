@@ -67,6 +67,7 @@ def main():
     ap.add_argument("--max-base-seconds", type=float, default=40.0)
     ap.add_argument("--only", nargs="*", help="restrict to these packages (for a dry run)")
     ap.add_argument("--limit-groups", type=int, default=0)
+    ap.add_argument("--through", choices=["base", "runs"], default="runs", help="stop after this stage (base: probe and base only)")
     ap.add_argument("--exclude-groups-from", help="a mutants.jsonl whose functions another run already covers; they are dropped here")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -114,6 +115,8 @@ def main():
     for p in fixtures:
         deselect[p], budget[p] = [], 60
     print(json.dumps({"stage": "base", "candidates": len(packages), "usable": usable, "fixtures": fixtures, "ignored_files": {p: ignore[p] for p in usable if ignore.get(p)}}), flush=True)
+    if args.through == "base":
+        return
 
     # Stage: mutants (generated inside the image).
     mut_path = os.path.join(args.out, "mutants.jsonl")
