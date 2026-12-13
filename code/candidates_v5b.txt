@@ -1,0 +1,15 @@
+# v5 candidates, second batch: same rule as candidates_v5.txt, and none in packages_v5.txt. More packages mean more
+# unseen functions in the population P, which is where v4's finite-sample test lacked power (report_v4 §1).
+python-string-utils stringcase case-converter str2bool stringcolor hurry.filesize diff-match-patch unidiff whatthepatch
+jsondiff ahocorapy uritools w3lib python-constraint chess pypng piexif imagesize mutagen tinytag midiutil mido svgwrite
+svgelements svg.path petl cowsay rarfile zipp crccheck nanoid cuid uuid6 ulid-py typeguard sniffio priority quantiphy
+pyscrypt argcomplete shtab ansicolors sgp4 poyo json-logic jsonlogic objectpath exrex pyyaml configparser iso4217
+iso639 isbnlib pyisbn babelfish language-tags bcp47 linkify-it-py uc-micro-py python-creole textile pangu
+opencc-python-reimplemented lazy-object-proxy promise business-rules simpleai pulp pdfrw docx2txt exifread
+tinycss workdays astral pyhcl configupdater
+ansi2html colored sty xtermcolor blessings pyroma inflector pluralize iso3166-2 langcodes
+python-iso639 bitvector siphash crc16 timeflake ksuid
+pytypes valideer trafaret mypy-extensions
+backports.cached-property singledispatch funcsigs
+sortedcollections pyroaring binarytree bigtree
+boolean.py
