@@ -164,7 +164,7 @@ Verbatim: `var/review/final/review_20261213T153019Z.json` on the build host, pos
 |---|---|---|
 | D27 moved the unlock to an arm added after Eval-Certify results; the criterion named Arm 3a | high | Accepted. §1 now states that no confirmatory claim is made. It cannot be fixed by re-running: the seal is spent. |
 | D26 changed the admission rule after Eval-Certify results | high | Accepted, same answer. As frozen, the procedure ends at shot 14 with no unlock. |
-| `reveal` approaches the label's mechanism and was never audited row by row | medium | Open. No audit was run. A v5 should predeclare one, for example how far reveal × entry alone predicts the label on design rows. |
+| `reveal` approaches the label's mechanism and was never audited row by row | medium | Audited after the report, on design rows only (§9). No sign it decides the label. |
 | the 0.03 Ward target is unsourced | medium | Sourced in §1. |
 | a 0.001 bootstrap margin in the far tail means little | medium | Accepted; note added in §1. The betting test decides, and it failed. |
 | J5 is listed without saying its brief is mine | medium | Stated in §6. |
@@ -173,3 +173,32 @@ Verbatim: `var/review/final/review_20261213T153019Z.json` on the build host, pos
 | the betting test's argument does not say what happens if m_t > 1 | low | The code (`selective.rs`) returns p = 0, because the rest of the population would have to average above the largest possible value, so H0 is false. It places no bet when m_t ≤ 0. Since u ≤ 1/(1 + r) < 1, the bound on λ_t is always defined. |
 
 The revised report was not sent back to J5.
+
+## 9. The `reveal` audit (added 2026-12-13, after the report)
+
+`scripts/audit_reveal.py`, fitted on Design-Train (7,248 rows) and scored on Design-Select (3,716 rows). No Eval-Certify
+or sealed row was read, and no shot was spent. Output on the build host: `var/v5/audit/reveal_audit.json`. Y_diag
+entropy on Design-Select is 3.31 bits. Bits below are bits carried on Design-Select; linear reader first, boosted
+reader second.
+
+| reading | Y_diag bits | Y_diag accuracy |
+|---|---|---|
+| `reveal` alone | 0.43 / 0.57 | 0.34 / 0.38 |
+| `reveal` alone, labels shuffled within package (20 times, linear) | mean 0.14, max 0.15 | — |
+| `entry_kind` alone | 0.84 / 0.95 | 0.46 / 0.48 |
+| `reveal` + `entry_kind` | 0.98 / 1.17 | 0.48 / 0.53 |
+| the arm3a rulers without `reveal` and `reveal_x_entry` | 1.28 / 1.62 | 0.59 / 0.65 |
+| the same, with them | 1.21 / 1.63 | 0.59 / 0.65 |
+| `hsic_reveal` alone | 0.62 / 0.57 | 0.38 / 0.40 |
+| arm3c without `hsic_reveal` → with it | 1.35 → 1.37 / 1.43 → 1.47 | 0.58 → 0.59 / 0.61 → 0.61 |
+
+- **`reveal` does not decide the label.** Alone it carries about a sixth of Y_diag's entropy. About 0.14 bits of
+  that is package identity: the shuffled-label null keeps that much.
+- **Next to the other rulers it adds almost nothing**: −0.07 to +0.02 bits. In arm3c, `hsic_reveal` adds 0.03 to
+  0.04 bits.
+- **Patterns:** 10 distinct `reveal` patterns occur at least 20 times on Design-Train. One of them is 95% or more
+  pure on Design-Select, and it covers 3 of 3,716 rows.
+- **Limits:**
+  - These are design rows only.
+  - Two reader families were tried, so a cleverer reader could find more.
+  - This was not predeclared, so it answers J5's question rather than certifying anything.
