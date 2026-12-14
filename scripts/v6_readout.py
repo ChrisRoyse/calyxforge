@@ -121,6 +121,7 @@ def main():
     ap.add_argument("--seal-seed", required=True, help="file holding the seal seed; the held-out list is read from its |held-out= suffix")
     ap.add_argument("--manifest", required=True, help="the cohort's manifest.json (class 0 must be 'pass')")
     ap.add_argument("--arm", default="arm3a")
+    ap.add_argument("--arm1-extra", action="append", default=[], help="name=predictions.jsonl: another model-alone judge on a subset of the sealed queries (reported beside)")
     args = ap.parse_args()
     seed = open(args.seal_seed).read().strip()
     held = set(seed.rsplit("|held-out=", 1)[1].split(",")) if "|held-out=" in seed else set()
@@ -180,6 +181,17 @@ def main():
                         for p in sorted(held) for rs in [[r for r in held_like if r["group"].split("::")[0] == p]]}
     out["T3_held_out_packages"] = t3
     out["by_task_all_sealed"] = {t: tier([r for r in rows if r["task"] == t], "task|" + t) for t in sorted({r["task"] for r in rows})}
+    # Other model-alone judges, on the rows they answered: the same row sets, restricted to the queries they were given.
+    out["model_alone_beside"] = {}
+    for spec in args.arm1_extra:
+        name, path = spec.split("=", 1)
+        pred = {r["id"]: r["label"] for r in jsonl(path)}
+        def sub(rs):
+            rs = [dict(r, l=pred[r["id"]]) for r in rs if r["id"] in pred]
+            sv = [r for r in rs if r["served"]]
+            return {"rows": len(rs), "model": model_alone(rs), "served_rows": len(sv), "model_on_served": model_alone(sv),
+                    "panel_on_served_right": sum(r["said"] == r["y"] for r in sv)}
+        out["model_alone_beside"][name] = {"queries": len(pred), "like_for_like": sub(like), "informed": sub(informed), "held_out": sub(held_like), "all": sub(rows)}
     out["summary"] = {"T0": t0["met"], "T1": t1["met"], "T2": inf["met"], "T3": t3["met"]}
     json.dump(out, open(args.out, "w"), indent=1, sort_keys=True)
     print(json.dumps(out["summary"]))

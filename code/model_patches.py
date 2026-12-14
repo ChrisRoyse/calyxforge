@@ -125,7 +125,7 @@ def gen(args):
                         raise RuntimeError(f"generation for {g} / {t} failed three times: {e}") from e
                     time.sleep(10 * (attempt + 1))
             with LOCK, open(args.out, "a") as out:
-                out.write(json.dumps({"group": g, "task": t, "raw": text}) + "\n")
+                out.write(json.dumps({"group": g, "task": t, "model": "qwen2.5-coder-14b", "raw": text}) + "\n")
 
         with concurrent.futures.ThreadPoolExecutor(args.parallel) as pool:
             for n, _ in enumerate(pool.map(one, jobs), 1):
@@ -150,6 +150,11 @@ def gen_api(args):
         wanted = sorted(wanted, key=lambda g: h("pilot-order", g))[:args.limit]
     done = {(r["group"], r["task"], r["model"]) for r in map(json.loads, open(args.out))} if os.path.exists(args.out) else set()
     jobs = [(g, t) for g in wanted if g in fns and len(fns[g]["pre"]) <= MAX_PRE for t in args.tasks if (g, t, args.api_model) not in done]
+    # Hash order, so a run the spending limit stops early has written a uniformly random subset.
+    jobs.sort(key=lambda j: h(args.seed, args.api_model, *j))
+    sys.path.insert(0, os.path.join(HERE, "..", "py"))
+    from spend_guard import Guard, SpendLimit
+    guard = Guard(args.allowance, args.floor, ledger=args.out + ".spend.jsonl")
     print(json.dumps({"stage": "gen", "model": args.api_model, "effort": args.effort, "functions": len(wanted), "jobs": len(jobs), "already": len(done)}), flush=True)
 
     def one(job):
@@ -159,9 +164,15 @@ def gen_api(args):
                 {"role": "user", "content": f"{TASKS[t][1]}\n\n```python\n{f['pre']}\n```"}]
         for attempt in range(5):
             try:
+                guard.begin()
+            except SpendLimit:
+                return "limit"
+            try:
                 text, usage, served = api_chat(args.api, args.api_model, args.effort, msgs)
+                guard.settle(usage)
                 break
             except Exception as e:
+                guard.settle({})
                 if attempt == 4:
                     raise RuntimeError(f"generation for {g} / {t} failed five times: {e}") from e
                 time.sleep(15 * (attempt + 1))
@@ -172,7 +183,7 @@ def gen_api(args):
         for n, _ in enumerate(pool.map(one, jobs), 1):
             if n % 250 == 0:
                 print(json.dumps({"stage": "gen", "done": n, "of": len(jobs)}), flush=True)
-    print(json.dumps({"stage": "gen-complete", "jobs": len(jobs)}), flush=True)
+    print(json.dumps({"stage": "gen-complete", "jobs": len(jobs), "spend": guard.report()}), flush=True)
 
 
 def render(fn, indent):
@@ -266,8 +277,8 @@ def build(args):
     order = {t: i for i, t in enumerate(TASKS)}
     # Per function: the stronger author's patches first, then by task, so a duplicate is kept under the first.
     rank = {m: i for i, m in enumerate(args.model_order)}
-    gens = sorted(map(json.loads, open(args.gen)), key=lambda r: (r["group"], rank[r["model"]], order[r["task"]]))
-    stdin = "".join(json.dumps({"fn": fns[r["group"]], "task": r["task"], "model": r["model"], "raw": r["raw"], "seed": args.seed}) + "\n" for r in gens)
+    gens = sorted(map(json.loads, open(args.gen)), key=lambda r: (r["group"], rank[r.get("model", "qwen2.5-coder-14b")], order[r["task"]]))
+    stdin = "".join(json.dumps({"fn": fns[r["group"]], "task": r["task"], "model": r.get("model", "qwen2.5-coder-14b"), "raw": r["raw"], "seed": args.seed}) + "\n" for r in gens)
     p = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=64m", "--cpus", "1", "--memory", "2g",
                         "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", args.image, "python", "/tools/model_patches.py", "norm"], input=stdin, capture_output=True, text=True, timeout=3600)
     if p.returncode != 0:
@@ -315,6 +326,8 @@ def main():
     g.add_argument("--api-model")
     g.add_argument("--effort", default="high")
     g.add_argument("--limit", type=int, default=0, help="only this many functions, chosen by hash (a cost pilot)")
+    g.add_argument("--allowance", type=float, default=0.0, help="dollars this run may spend (API mode)")
+    g.add_argument("--floor", type=float, default=1e9, help="stop if the account balance falls below this (API mode)")
     sub.add_parser("norm")
     b = sub.add_parser("build")
     for a in ("--raw", "--gen", "--out", "--image"):

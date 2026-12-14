@@ -3,6 +3,7 @@ with the patch. Few-shot examples are Design-Train patches with labels.
 Reads the query ids from --queries and joins the patch from the cohort."""
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import random
@@ -26,19 +27,39 @@ def chat(port, messages, seed):
         return json.load(r)["choices"][0]["message"]["content"]
 
 
+def api_chat(url, model, effort, messages):
+    """One call to an OpenAI-compatible API (DeepSeek). The key is read from DEEPSEEK_API_KEY and never written."""
+    body = json.dumps({"model": model, "messages": messages, "reasoning_effort": effort, "max_tokens": 32000}).encode()
+    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"]})
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        v = json.load(r)
+    return v["choices"][0]["message"]["content"], v.get("usage", {})
+
+
 def main():
     ap = argparse.ArgumentParser()
-    for a in ("--store", "--data", "--dataset", "--queries", "--out", "--model", "--model-sha256", "--server"):
+    for a in ("--store", "--data", "--dataset", "--queries", "--out"):
         ap.add_argument(a, required=True)
+    for a in ("--model", "--model-sha256", "--server"):
+        ap.add_argument(a)
+    ap.add_argument("--api", help="an OpenAI-compatible base URL (DeepSeek); the key comes from DEEPSEEK_API_KEY")
+    ap.add_argument("--api-model")
+    ap.add_argument("--effort", default="high")
+    ap.add_argument("--limit-queries", type=int, default=0)
+    ap.add_argument("--allowance", type=float, default=0.0)
+    ap.add_argument("--floor", type=float, default=1e9)
     ap.add_argument("--seed", type=int, default=20261210)
     ap.add_argument("--port", type=int, default=9978)
     ap.add_argument("--parallel", type=int, default=6)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--bin-dir", default="target/release")
     args = ap.parse_args()
-    actual = sha256_file(args.model)
-    if actual != args.model_sha256:
+    actual = args.api_model if args.api else sha256_file(args.model)
+    if not args.api and actual != args.model_sha256:
         raise SystemExit("model file does not match its pin")
+    if args.api and not os.environ.get("DEEPSEEK_API_KEY"):
+        raise SystemExit("set DEEPSEEK_API_KEY in the environment")
     manifest = json.load(open(os.path.join(args.data, "manifest.json")))
     k = len(manifest["classes"])
     atoms = {a["id"]: a for a in map(json.loads, open(os.path.join(args.data, "code_atoms.jsonl")))}
@@ -58,6 +79,8 @@ def main():
     queries = [json.loads(l)["id"] for l in open(args.queries)]
     if args.limit:
         queries = queries[:args.limit]
+    if args.api:
+        return run_api(args, system, examples, queries, atoms, k)
     subprocess.run([f"{args.bin_dir}/autosense", "gpu-preflight", "--need-mib", "7500"], check=True, stdout=subprocess.DEVNULL)
     log = open(args.out + ".server.log", "w")
     server = subprocess.Popen([args.server, "-m", args.model, "--port", str(args.port), "--host", "127.0.0.1", "-ngl", "99", "-c", str(6144 * args.parallel), "-np", str(args.parallel), "--seed", str(args.seed)],
@@ -99,6 +122,42 @@ def main():
             server.kill()
         log.close()
     print(json.dumps({"status": "arm1-complete", "queries": len(queries), "model_sha256": actual, "few_shot": len(shots)}))
+
+
+def run_api(args, system, examples, queries, atoms, k):
+    if args.limit_queries:
+        # A seeded subset of the queries, chosen by hash of the id: the spending limit decides its size, not the rows.
+        queries = sorted(queries, key=lambda q: hashlib.sha256(f"arm1-subset|{q}".encode()).hexdigest())[:args.limit_queries]
+    sys.path.insert(0, os.path.join(HERE, "..", "py"))
+    from spend_guard import Guard, SpendLimit
+    guard = Guard(args.allowance, args.floor, ledger=args.out + ".spend.jsonl")
+
+    def one(i):
+        q = atoms[queries[i]]
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": f"Labelled examples:\n{examples}\n\nJudge this patch.\npatch:\n{diff(q, 900)}"}]
+        for attempt in range(5):
+            try:
+                guard.begin()
+            except SpendLimit:
+                return None
+            try:
+                text, usage = api_chat(args.api, args.api_model, args.effort, msgs)
+                guard.settle(usage)
+                break
+            except Exception as e:
+                guard.settle({})
+                if attempt == 4:
+                    raise RuntimeError(f"Arm 1 request for {queries[i]} failed five times: {e}") from e
+                time.sleep(15 * (attempt + 1))
+        m = re.findall(r"label:\s*(unknown|\d+)(?:\s*confidence:\s*([01](?:\.\d+)?))?", text.lower())
+        label = int(m[-1][0]) if m and m[-1][0] != "unknown" and int(m[-1][0]) < k else None
+        return {"id": queries[i], "label": label, "confidence": float(m[-1][1]) if label is not None and m[-1][1] else None, "raw": text}
+
+    with concurrent.futures.ThreadPoolExecutor(args.parallel) as pool, open(args.out, "w") as out:
+        for row in pool.map(one, range(len(queries))):
+            if row is not None:
+                out.write(json.dumps(row) + "\n")
+    print(json.dumps({"status": "arm1-complete", "queries": len(queries), "model": args.api_model, "effort": args.effort, "spend": guard.report()}))
 
 
 if __name__ == "__main__":

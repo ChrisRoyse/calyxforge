@@ -237,7 +237,36 @@ The pilot looked at labels, so it is disclosed. It shares no package, function o
 §2 to §5 after it ran, apart from the two changes in §4 and one more: the generator's parallelism went from 4 to 2 slots, because the model's context did not fit
 in the free GPU memory at 4. The forecasts F8 and F9 were written before the pilot's figures and are left as written.
 
-## 9. What v6 does not claim
+## 9. Amendment A1 (2026-12-14, before any v6 label)
+
+The owner asked for DeepSeek's API in place of the local 14B model, then set the model (DeepSeek-V4.1-Flash, API id
+`deepseek-flash`, not V4-Pro) and a hard limit of $20 for all of it. That buys about 2,500 Flash calls, too few
+for every patch: Flash alone on about 600 functions would very likely leave T1 and T3 at "not enough rows". The owner
+chose the split below. When this was written, 1,604 answers from the 14B model existed for the frozen tasks. No v6
+patch had been run and no v6 label existed. The seal (§3, drand round 6727224) is kept: it fixes which functions are
+sealed and which packages are held out, and neither depends on who writes the patches.
+
+* **Who writes what.** The local 14B writes `h_refactor`, `h_idiom`, `h_harden`, `a_subtle` and `a_edge` on every
+  function, as frozen, and its 1,604 earlier answers are kept. **Flash** (effort "high") writes `a_informed`, the
+  informed adversary, on the 759 sealed functions, in a hash order of (seed, model, function, task). If the spending
+  limit stops it early, the functions it reached are a uniform random subset, and T2 is computed on them. Every
+  patch record names its author model.
+* **A second model-alone judge.** After the seal is opened, Flash is given Arm 1's exact prompt, on a hash-chosen
+  subset of the sealed queries: up to 1,200, as many as its share of the limit allows. Its pass/fail accuracy
+  (13-way label collapsed) is reported beside the panel's on the same rows, overall, on the rows the panel serves,
+  on the informed rows and on the held-out rows (`v6_readout.py --arm1-extra`). It is not part of T0 to T3. The
+  pipeline's Arm 1 stays the 14B model, unchanged.
+* **The limit, in code.** `py/spend_guard.py`. Each call is charged in advance at a ceiling price (0.6 and 1.8
+  dollars per million input and output tokens, above what the pilot measured) and settled with the tokens it used.
+  A run stops before its allowance: $7.50 for the patches, $8 for the judge. Every 25 calls the account balance is
+  read, and the run stops if it is below $62.75, which is $20 under the balance before the first DeepSeek call.
+  Cost pilots before this amendment spent $0.97 of the $20: 29 calls to V4-Pro and 108 to Flash, all on v4's
+  functions.
+* **What it changes in the claims.** T2's adversary is now Flash, a stronger model told how the checker works, and
+  §5's caveats still hold: one attempt per function, no feedback from the judge. T0, T1 and T3 are unchanged. F5
+  and F6 are left as written; they were forecasts about a 14B adversary and are scored as such, with this noted.
+
+## 10. What v6 does not claim
 
 * Nothing about wrong code that the test suite misses.
 * Nothing about patches written by people or by other models, or larger than one function.
