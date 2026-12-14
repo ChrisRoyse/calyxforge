@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sealed replay of code v5</title>
+<meta name="claude:search" content="A replay of a sealed machine-learning test on injected code edits. Each edit is shown in three columns: what a local 14B model said alone, what a certified sense panel said or refused to say, and what the test suite did. A scoreboard counts answers, refusals, right and wrong, and the rows can be filtered, searched and played back in order. Nothing is computed live.">
+<style>
+:root{ /* layout: a ledger. Notices and scoreboard on top, then one three-column entry per edit. */
+  --paper:#f4f5f8; --card:#ffffff; --ink:#161b2c; --soft:#566079; --rule:#d5d9e4; --accent:#2f4b9c;
+  --good:#17714a; --bad:#b3261e; --idle:#8a92a6; --goodbg:#e3f2ea; --badbg:#fbe6e4; --idlebg:#eceef3;
+  --add:#e3f2ea; --del:#fbe6e4;
+  --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --display:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){ color-scheme:dark;
+  --paper:#11141d; --card:#1a1e2b; --ink:#e7eaf2; --soft:#a0a9c0; --rule:#323a4f; --accent:#9db2f5;
+  --good:#5fc795; --bad:#f08a82; --idle:#7c859c; --goodbg:#17352a; --badbg:#42201e; --idlebg:#262c3b; --add:#17352a; --del:#42201e; } }
+:root[data-theme="dark"]{ color-scheme:dark;
+  --paper:#11141d; --card:#1a1e2b; --ink:#e7eaf2; --soft:#a0a9c0; --rule:#323a4f; --accent:#9db2f5;
+  --good:#5fc795; --bad:#f08a82; --idle:#7c859c; --goodbg:#17352a; --badbg:#42201e; --idlebg:#262c3b; --add:#17352a; --del:#42201e; }
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 var(--body)}
+main{max-width:1180px;margin:0 auto;padding:28px 20px 60px;display:flex;flex-direction:column;gap:22px}
+h1{font:600 30px/1.15 var(--display);margin:0;text-wrap:balance}
+h2{font:600 19px/1.2 var(--display);margin:0;text-wrap:balance}
+h3{font:600 12px/1.2 var(--body);letter-spacing:.08em;text-transform:uppercase;color:var(--soft);margin:0}
+p{margin:0;max-width:72ch}
+.lede{color:var(--soft);font-size:16px}
+.num,.mono,td,code{font-family:var(--mono);font-variant-numeric:tabular-nums}
+section{display:flex;flex-direction:column;gap:12px}
+.notice{background:var(--card);border:1px solid var(--rule);border-left:4px solid var(--accent);border-radius:6px;padding:14px 18px}
+.notice ul{margin:8px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:5px;max-width:86ch}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:6px;padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.card small,.sub{color:var(--soft);font-size:12.5px;line-height:1.4}
+.bar{display:flex;gap:2px;height:14px}
+.bar i{display:block;min-width:0;height:100%}
+.bar i:first-child{border-radius:4px 0 0 4px}.bar i:last-child{border-radius:0 4px 4px 0}
+.bar .g{background:var(--good)}.bar .b{background:var(--bad)}.bar .n{background:var(--idle)}.bar .a{background:var(--accent)}
+.counts{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;align-items:center;font-size:13.5px}
+.sw{width:10px;height:10px;border-radius:2px}
+.counts b{font:600 14px var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--rule);border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{padding:7px 12px;text-align:right;border-bottom:1px solid var(--rule);white-space:nowrap}
+th{font:600 12px var(--body);color:var(--soft)} th:first-child,td:first-child{text-align:left;font-family:var(--body)}
+tr:last-child td{border-bottom:0}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--card);border:1px solid var(--rule);border-radius:6px;padding:10px 12px}
+.controls label{display:flex;flex-direction:column;gap:2px;font-size:11.5px;color:var(--soft)}
+select,input[type=search],button{font:14px var(--body);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:5px;padding:6px 9px}
+button{cursor:pointer;font-weight:600}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--card)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=range]{flex:1 1 220px;min-width:140px;accent-color:var(--accent)}
+input[type=search]{min-width:200px}
+.heads{position:sticky;top:0;z-index:2;background:var(--paper);padding:6px 0}
+.heads>div{padding:0 14px}
+.row{background:var(--card);border:1px solid var(--rule);border-radius:6px;display:flex;flex-direction:column}
+.where{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:9px 14px 0;font-size:13px}
+.where .fn{font-family:var(--mono);overflow-wrap:anywhere}
+.where .n{color:var(--soft);font-family:var(--mono)}
+.row .three{gap:0;padding:6px 0 8px}
+.cell{padding:4px 14px;display:flex;flex-direction:column;gap:3px;min-width:0;border-left:1px solid var(--rule)}
+.cell:first-child{border-left:0}
+.say{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.chip{font:600 12.5px var(--mono);padding:2px 8px;border-radius:4px;border:1px solid var(--rule);background:var(--paper)}
+.chip.refuse{background:var(--idlebg);border-style:dashed}
+.mark{font:600 12.5px var(--body);padding:2px 7px;border-radius:4px}
+.mark.g{background:var(--goodbg);color:var(--good)}.mark.b{background:var(--badbg);color:var(--bad)}
+details{border-top:1px solid var(--rule)}
+summary{cursor:pointer;padding:7px 14px;font-size:13px;color:var(--accent);font-weight:600}
+.more{padding:4px 14px 14px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.more>div{display:flex;flex-direction:column;gap:6px;min-width:0}
+pre{margin:0;font:12.5px/1.45 var(--mono);background:var(--paper);border:1px solid var(--rule);border-radius:5px;padding:8px 0;overflow-x:auto}
+pre span{display:block;padding:0 10px;white-space:pre}
+pre .p{background:var(--add)} pre .m{background:var(--del)} pre .h{color:var(--soft)} pre .x{color:var(--soft);font-style:italic}
+blockquote{margin:0;padding:8px 12px;border-left:3px solid var(--rule);background:var(--paper);white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px}
+.pager{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.empty{padding:26px;text-align:center;color:var(--soft);background:var(--card);border:1px dashed var(--rule);border-radius:6px}
+@media (max-width:760px){ .three{grid-template-columns:1fr} .heads{display:none} .cell{border-left:0;border-top:1px solid var(--rule);padding-top:8px}
+  .cell:first-child{border-top:0} .cell::before{content:attr(data-col);font:600 11px var(--body);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)} .more{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<main>
+<header style="display:flex;flex-direction:column;gap:8px">
+  <h3>ME-JEPA-Code.v5 · sealed test · replay</h3>
+  <h1>One edit at a time: the model alone, the certified panel, and what the tests did</h1>
+  <p class="lede" id="lede"></p>
+</header>
+
+<section class="notice" aria-label="What this page is and is not">
+  <h2>Read this before the rows</h2>
+  <ul id="notices"></ul>
+</section>
+
+<section>
+  <h2>Scoreboard <span class="sub" id="scope"></span></h2>
+  <div class="three" id="board"></div>
+</section>
+
+<section>
+  <h2>Where the two differ</h2>
+  <p class="sub" id="contrastnote"></p>
+  <div class="tablewrap"><table id="contrast"></table></div>
+</section>
+
+<section>
+  <h2>The edits</h2>
+  <div class="controls" aria-label="Replay">
+    <button class="primary" id="play" type="button">Play from the first edit</button>
+    <button id="step" type="button">Next edit</button>
+    <input type="range" id="pos" min="0" step="1" aria-label="Replay position">
+    <span class="num" id="posn"></span>
+    <label>Speed<select id="speed"><option value="2">2 edits a second</option><option value="20" selected>20 a second</option><option value="200">200 a second</option></select></label>
+    <button id="end" type="button">Show all</button>
+  </div>
+  <div class="controls" aria-label="Filters">
+    <label>Panel<select id="fh"><option value="">any</option><option value="served">answered</option><option value="refused">refused</option><option value="hr">answered, right</option><option value="hw">answered, wrong</option></select></label>
+    <label>Model alone<select id="fm"><option value="">any</option><option value="mr">right</option><option value="mw">wrong</option><option value="mn">no answer</option><option value="mp">said pass</option></select></label>
+    <label>Tests<select id="ft"><option value="">any</option><option value="1">passed</option><option value="0">failed</option></select></label>
+    <label>Package<select id="fp"><option value="">any</option></select></label>
+    <label>Search function, file, test or id<input type="search" id="q" placeholder="e.g. visit_BinOp"></label>
+    <button id="clear" type="button">Clear filters</button>
+  </div>
+  <div class="three heads" aria-hidden="true">
+    <div><h3>1 · Model alone</h3></div><div><h3>2 · Panel (harness)</h3></div><div><h3>3 · Tests (truth)</h3></div>
+  </div>
+  <div id="list" style="display:flex;flex-direction:column;gap:10px"></div>
+  <div class="pager"><button id="prev" type="button">Previous</button><span class="num" id="pageinfo"></span><button id="next" type="button">Next</button></div>
+</section>
+
+<section>
+  <h2>Checks the builder ran on the files</h2>
+  <p class="sub">The script that wrote this page recomputed each recorded figure from the row files and stopped if any disagreed. It was written by the same author as the run, so it is a consistency check, not an outside judgement.</p>
+  <div class="tablewrap"><table id="checks"></table></div>
+</section>
+</main>
+
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const R = D.rows, T = D.totals, C = D.classes, TH = T.threshold, N = R.length, PER = 20;
+const [S, F, A] = T.regions;
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const pct = (x, d = 1) => (100 * x).toFixed(d) + "%";
+const int = n => n.toLocaleString("en-US");
+const word = y => y === 1 ? "PASS" : "FAIL";
+
+R.forEach((r, k) => {
+  r.k = k; r.conf = Math.max(r.p, 1 - r.p); r.served = r.conf >= TH; r.h = r.p >= 0.5 ? 1 : 0; r.hr = r.h === r.y;
+  r.m = r.l == null ? null : (r.l === 0 ? 1 : 0); r.mr = r.m == null ? null : r.m === r.y;
+  r.hay = (r.i + " " + r.g.join(" ") + " " + r.t).toLowerCase();
+});
+console.assert(R.filter(r => r.served).length === S.rows, "served count differs from the builder's");
+
+$("lede").textContent = `${int(N)} injected edits from the sealed split. For each one: what a local 14B model said when asked directly, what the ${T.arm} sense panel said or refused to say, and what the package's own test suite did.`;
+[
+  `This is a replay of files written by a sealed run on 2026-12-14. Nothing is computed live: no model runs, no panel runs, no test runs. Rows are in id order.`,
+  `The edits are injected mutants of functions in ${T.packages_in_manifest} PyPI packages (${T.packages_in_sealed_rows} appear in these rows). They are not patches a person wrote.`,
+  `The answered half is the easy half. On the rows the panel answers, guessing "${S.truth_fail > S.truth_pass ? "fail" : "pass"}" every time is right ${pct(S.constant_guess_accuracy)}; the panel is right ${pct(S.panel_accuracy)}. What is certified is that it is rarely wrong where it answers (risk at most ${pct(T.criteria.risk_upper_at_most, 0)}, measured upper bound ${pct(T.risk_upper)}), not that it knows more than a constant guess there.`,
+  `Column 1 is Qwen2.5-Coder-14B running locally, not a frontier model. It was asked a ${T.classes}-way question (pass, or which kind of failure) with one example per class, and it saw at most the first ${D.model_saw} characters of each diff. Its pass/fail answer here is a collapse of that label; its stated confidence was for the ${T.classes}-way label. Its ${T.classes}-way accuracy was ${pct(A.model_13way_accuracy)}.`,
+  `The certificate covers functions of these packages that the panel had not seen. It says nothing about new packages.`,
+  `Author-checked only. Nobody outside has rerun this.`,
+  `The sealed split is spent. Every figure about the model alone by region was computed for this page after the seal was opened; it is post-hoc and confirms nothing.`
+].forEach(t => $("notices").append(el("li", "", t)));
+
+/* ---------- state ---------- */
+const st = { pos: N, page: 0, timer: null };
+const match = r => {
+  const h = $("fh").value, m = $("fm").value, t = $("ft").value, p = $("fp").value, q = $("q").value.trim().toLowerCase();
+  if (h === "served" && !r.served || h === "refused" && r.served || h === "hr" && !(r.served && r.hr) || h === "hw" && !(r.served && !r.hr)) return false;
+  if (m === "mr" && r.mr !== true || m === "mw" && r.mr !== false || m === "mn" && r.m !== null || m === "mp" && r.m !== 1) return false;
+  if (t !== "" && r.y !== +t) return false;
+  if (p && r.g[0] !== p) return false;
+  return !q || r.hay.includes(q);
+};
+
+function tile(title, note, parts) {
+  const c = el("div", "card"); c.append(el("h3", "", title));
+  const total = parts.reduce((s, p) => s + p[1], 0), bar = el("div", "bar"); bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", parts.map(p => `${p[0]} ${p[1]}`).join(", "));
+  parts.forEach(p => { if (p[1]) { const i = el("i", p[2]); i.style.flex = p[1] + " 0 0"; i.title = `${p[0]}: ${int(p[1])} (${pct(p[1] / total)})`; bar.append(i); } });
+  c.append(bar);
+  const g = el("div", "counts");
+  parts.forEach(p => { const sw = el("span", "sw"); sw.style.background = `var(--${{g: "good", b: "bad", n: "idle", a: "accent"}[p[2]]})`;
+    g.append(sw, el("span", "", p[0]), el("b", "", int(p[1]) + (total ? "  " + pct(p[1] / total) : ""))); });
+  c.append(g, el("small", "", note)); return c;
+}
+
+function board(rows) {
+  const n = (f) => rows.filter(f).length, sv = rows.filter(r => r.served), ma = rows.filter(r => r.m !== null);
+  const filtered = rows.length !== Math.min(st.pos, N) || st.pos < N;
+  $("scope").textContent = filtered ? ` over the ${int(rows.length)} edits now shown` : ` over all ${int(N)} sealed edits`;
+  const hRight = sv.filter(r => r.hr).length, mRight = ma.filter(r => r.mr).length;
+  $("board").replaceChildren(
+    tile("1 · Model alone", `Answered ${int(ma.length)}; right on ${ma.length ? pct(mRight / ma.length) : "n/a"} of what it answered. It gives no certificate and almost never declines.`,
+      [["answered, right", mRight, "g"], ["answered, wrong", ma.length - mRight, "b"], ["no answer", rows.length - ma.length, "n"]]),
+    tile("2 · Panel (harness)", `Answered ${int(sv.length)}; right on ${sv.length ? pct(hRight / sv.length) : "n/a"} of what it answered. Each refusal carries ${T.refusal_code}.`,
+      [["answered, right", hRight, "g"], ["answered, wrong", sv.length - hRight, "b"], ["refused", rows.length - sv.length, "n"]]),
+    tile("3 · Tests (truth)", "What the package's own test suite did with the edit applied, in a container.",
+      [["failed", n(r => r.y === 0), "a"], ["passed", n(r => r.y === 1), "n"]]));
+}
+
+function cell(col, chip, mark, sub) {
+  const c = el("div", "cell"); c.dataset.col = col; const s = el("div", "say"); s.append(chip); if (mark) s.append(mark); c.append(s);
+  sub.forEach(t => c.append(el("div", "sub", t))); return c;
+}
+const mark = ok => el("span", "mark " + (ok ? "g" : "b"), ok ? "✓ right" : "✗ wrong");
+
+function entry(r) {
+  const a = el("article", "row"), w = el("div", "where");
+  w.append(el("span", "n", `#${r.k + 1}`), el("span", "fn", `${r.g[0]} · ${r.g[1]} · ${r.g[2]}`), el("span", "n", r.i)); a.append(w);
+  const cols = el("div", "three");
+  cols.append(r.m === null
+    ? cell("Model alone", el("span", "chip refuse", "NO ANSWER"), null, ["said \"label: unknown\""])
+    : cell("Model alone", el("span", "chip", "says " + word(r.m)), mark(r.mr), [`its label: ${r.l} ${C[r.l]}` + (r.l === r.yd ? " (exact kind right)" : ""), `stated confidence ${r.c == null ? "none" : r.c.toFixed(2)}`]));
+  cols.append(r.served
+    ? cell("Panel (harness)", el("span", "chip", "says " + word(r.h)), mark(r.hr), [`certified: risk at most ${pct(T.criteria.risk_upper_at_most, 0)} on answered edits`, `confidence ${r.conf.toFixed(4)} ≥ ${TH.toFixed(4)}`])
+    : cell("Panel (harness)", el("span", "chip refuse", "REFUSED"), null, [T.refusal_code, `confidence ${r.conf.toFixed(4)} below the certified threshold ${TH.toFixed(4)}`]));
+  cols.append(cell("Tests (truth)", el("span", "chip", r.y === 1 ? "PASSED" : "FAILED"), null, [`${r.yd} ${C[r.yd]}`]));
+  a.append(cols);
+  const d = el("details"); d.append(el("summary", "", "Show the edit and the model's reasoning"));
+  d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) d.append(more(r)); });
+  a.append(d); return a;
+}
+
+function more(r) {
+  const m = el("div", "more"), left = el("div"), right = el("div"), pre = el("pre");
+  let seen = 0;
+  r.d.split("\n").forEach(line => {
+    const cls = line.startsWith("@@") ? "h" : line.startsWith("+") ? "p" : line.startsWith("-") ? "m" : "";
+    if (seen <= D.model_saw && seen + line.length + 1 > D.model_saw && r.dn > D.model_saw) pre.append(el("span", "x", `  (the model saw the diff only up to about here: ${D.model_saw} of ${int(r.dn)} characters)`));
+    seen += line.length + 1; pre.append(el("span", cls, line || " "));
+  });
+  if (r.dn > r.d.length) pre.append(el("span", "x", `  (${int(r.dn - r.d.length)} more characters not kept on this page)`));
+  left.append(el("h3", "", "The injected edit"), pre);
+  if (r.t && r.t !== "PASS") left.append(el("div", "sub", "First failing test: " + r.t));
+  right.append(el("h3", "", "What the model wrote"), el("blockquote", "", r.r),
+    el("div", "sub", `Panel: P(pass) = ${r.p.toFixed(4)}` + (r.served ? "" : `. Not served. Had it answered it would have said ${word(r.h)}, which would have been ${r.hr ? "right" : "wrong"}.`)));
+  m.append(left, right); return m;
+}
+
+function draw() {
+  const shown = R.slice(0, st.pos).filter(match), playing = st.pos < N;
+  board(shown);
+  const ordered = playing ? shown.slice().reverse() : shown, pages = Math.max(1, Math.ceil(ordered.length / PER));
+  st.page = Math.min(st.page, pages - 1);
+  const slice = ordered.slice(st.page * PER, st.page * PER + PER);
+  $("list").replaceChildren(...(slice.length ? slice.map(entry) : [el("div", "empty", st.pos === 0 ? "Replay is at the start. Press Play or Next edit." : "No edit matches these filters.")]));
+  $("pageinfo").textContent = ordered.length ? `${int(st.page * PER + 1)} to ${int(st.page * PER + slice.length)} of ${int(ordered.length)}` + (playing ? ", newest first" : "") : "0 edits";
+  $("prev").disabled = st.page === 0; $("next").disabled = st.page >= pages - 1;
+  $("pos").value = st.pos; $("posn").textContent = `${int(st.pos)} of ${int(N)} replayed`;
+  $("play").textContent = st.timer ? "Pause" : st.pos >= N ? "Play from the first edit" : "Resume";
+  $("step").disabled = st.pos >= N;
+}
+function stop() { clearInterval(st.timer); st.timer = null; }
+$("play").onclick = () => {
+  if (st.timer) { stop(); return draw(); }
+  if (st.pos >= N) st.pos = 0; st.page = 0;
+  st.acc = 0;
+  st.timer = setInterval(() => {
+    st.acc += +$("speed").value / 10; const add = Math.floor(st.acc); st.acc -= add;
+    if (!add) return;
+    st.pos = Math.min(N, st.pos + add); if (st.pos >= N) stop(); draw();
+  }, 100);
+  draw();
+};
+$("step").onclick = () => { stop(); st.pos = Math.min(N, st.pos + 1); st.page = 0; draw(); };
+$("end").onclick = () => { stop(); st.pos = N; st.page = 0; draw(); };
+$("pos").max = N; $("pos").oninput = e => { stop(); st.pos = +e.target.value; st.page = 0; draw(); };
+$("prev").onclick = () => { st.page--; draw(); }; $("next").onclick = () => { st.page++; draw(); };
+["fh", "fm", "ft", "fp"].forEach(id => $(id).onchange = () => { st.page = 0; draw(); });
+$("q").oninput = () => { st.page = 0; draw(); };
+$("clear").onclick = () => { ["fh", "fm", "ft", "fp", "q"].forEach(id => $(id).value = ""); st.page = 0; draw(); };
+[...new Set(R.map(r => r.g[0]))].sort().forEach(p => $("fp").append(new Option(p, p)));
+
+/* ---------- static tables ---------- */
+function table(id, head, rows) {
+  const t = $(id), tr = el("tr"); head.forEach(h => tr.append(el("th", "", h))); const th = el("thead"); th.append(tr);
+  const tb = el("tbody"); rows.forEach(r => { const x = el("tr"); r.forEach(v => x.append(el("td", "", v))); tb.append(x); }); t.append(th, tb);
+}
+$("contrastnote").textContent = `Post-hoc. The model's pass/fail is its ${T.classes}-way label collapsed (label 0 is pass). "Constant guess" is the commoner outcome in that group of rows. On refused rows the panel's column shows what it would have scored had it answered; it did not answer.`;
+table("contrast", ["Rows", "Edits", "Tests passed", "Constant guess right", "Panel right", "Model alone right (of answered)", "Model said pass", "Model no answer", "Model stated confidence, mean", "…when it was wrong", `Model ${T.classes}-way right`],
+  [S, F, A].map(g => [g.region, int(g.rows), `${int(g.truth_pass)} (${pct(g.truth_pass / g.rows)})`, pct(g.constant_guess_accuracy), pct(g.panel_accuracy) + (g === F ? " (not served)" : ""),
+    `${pct(g.model_accuracy_answered)} (${int(g.model_right)} of ${int(g.model_answered)})`, `${int(g.model_said_pass)} (${int(g.model_said_pass_and_passed)} passed)`, int(g.model_no_answer),
+    g.model_mean_stated_confidence.toFixed(3), g.model_mean_stated_confidence_when_wrong == null ? "n/a" : g.model_mean_stated_confidence_when_wrong.toFixed(3), pct(g.model_13way_accuracy)]));
+const show = v => typeof v === "number" ? (Number.isInteger(v) ? int(v) : String(+v.toPrecision(6))) : typeof v === "string" && v.length > 20 ? v.slice(0, 16) + "…" : JSON.stringify(v);
+table("checks", ["Check", "From the files", "Recorded", "Agrees"], T.checks.map(c => [c.check, show(c.got), show(c.want), c.ok ? "yes" : "NO"]));
+draw();
+</script>
+</body>
+</html>
