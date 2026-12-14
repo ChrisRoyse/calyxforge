@@ -6,8 +6,8 @@ sealed verdict, which task wrote each patch, and the held-out package list. Comp
 the four tests of docs/predeclare_v6.md section 5 and says for each: met, not met, or
 not enough rows. It fits nothing and chooses nothing.
 
-Bounds: a cluster bootstrap over functions and another over packages (20,000 resamples
-each, seeded, the 99.9th percentile as the one-sided upper bound), and beside them an
+Bounds: a cluster bootstrap over functions and another over packages (200,000 resamples
+each, seeded; a resample with an empty denominator counts as the worst case, the 99.9th percentile as the one-sided upper bound), and beside them an
 exact Clopper-Pearson bound on one seeded row per function.
 """
 import argparse
@@ -16,9 +16,10 @@ import hashlib
 import json
 import math
 import os
-import random
 
-ALPHA, N_BOOT, RISK, COVERAGE = 0.001, 20000, 0.05, 0.40
+import numpy as np
+
+ALPHA, N_BOOT, RISK, COVERAGE = 0.001, 200000, 0.05, 0.40
 MIN_PACKAGES = 10  # a package-resampled bound over fewer packages is not accepted as a bound
 
 
@@ -27,7 +28,15 @@ def jsonl(path):
 
 
 def binom_cdf(k, n, p):
-    return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k + 1))
+    """P(X <= k) for X ~ Binomial(n, p), summed in log space (math.comb overflows a float past n of about 1,000)."""
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    lp, lq = math.log(p), math.log1p(-p)
+    terms = [math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * lp + (n - i) * lq for i in range(min(k, n) + 1)]
+    top = max(terms)
+    return min(1.0, math.exp(top) * sum(math.exp(t - top) for t in terms))
 
 
 def cp_upper(k, n, alpha=ALPHA):
@@ -50,16 +59,20 @@ def ratio(rows, num, den, name):
                 by[key(r)][1] += 1
                 by[key(r)][0] += int(num(r))
         # Clusters with no row in the denominator still take a place in the resample: the split drew functions, not rows.
-        clusters = [tuple(by[g]) if g in by else (0, 0) for g in sorted({key(r) for r in rows})]
-        rng = random.Random(f"v6-readout|{name}|{tag}")
+        clusters = np.array([by[g] if g in by else (0, 0) for g in sorted({key(r) for r in rows})], dtype=np.int64).reshape(-1, 2)
+        if not len(clusters) or not clusters[:, 1].sum():
+            return None, None, len(clusters)
+        rng = np.random.default_rng(int(hashlib.sha256(f"v6-readout|{name}|{tag}".encode()).hexdigest()[:16], 16))
         stats = []
-        for _ in range(N_BOOT):
-            pick = rng.choices(clusters, k=len(clusters))
-            d = sum(c[1] for c in pick)
-            if d:
-                stats.append(sum(c[0] for c in pick) / d)
-        stats.sort()
-        return (stats[max(0, math.floor(ALPHA * len(stats)))], stats[min(len(stats) - 1, math.ceil((1 - ALPHA) * len(stats)) - 1)], len(clusters)) if stats else (None, None, len(clusters))
+        for start in range(0, N_BOOT, 2000):
+            w = rng.multinomial(len(clusters), np.full(len(clusters), 1 / len(clusters)), size=min(2000, N_BOOT - start))
+            num_, den_ = w @ clusters[:, 0], w @ clusters[:, 1]
+            # A resample with an empty denominator is kept and counted as the worst case (share 1 for the upper
+            # bound, 0 for the lower), so it can only widen the interval.
+            stats.append(np.stack([np.where(den_ > 0, num_ / np.maximum(den_, 1), 0.0), np.where(den_ > 0, num_ / np.maximum(den_, 1), 1.0)]))
+        lo_s, hi_s = np.sort(np.concatenate(stats, axis=1), axis=1)
+        k_lo, k_hi = math.floor(ALPHA * N_BOOT), math.ceil((1 - ALPHA) * N_BOOT) - 1
+        return float(lo_s[k_lo]), float(hi_s[k_hi]), len(clusters)
     k, n = sum(int(num(r)) for r in rows if den(r)), sum(1 for r in rows if den(r))
     lower, upper, _ = boot(lambda r: r["group"], "function")
     _, pkg_upper, n_pkg = boot(lambda r: r["group"].split("::")[0], "package")
@@ -91,7 +104,7 @@ def tier(rows, name):
     return {"rows": len(rows), "functions": len({r["group"] for r in rows}), "tests_passed_share": passes / len(rows) if rows else None,
             "coverage": cov, "risk_among_served": risk,
             "constant_guess_accuracy_in_served": max(sum(r["y"] for r in sv), len(sv) - sum(r["y"] for r in sv)) / len(sv) if sv else None,
-            "model_alone": model_alone(rows)}
+            "model_alone": model_alone(rows), "model_alone_on_served": model_alone(sv)}
 
 
 def model_alone(rows):
@@ -105,10 +118,17 @@ def main():
     ap = argparse.ArgumentParser()
     for a in ("--run", "--raw", "--out"):
         ap.add_argument(a, required=True)
-    ap.add_argument("--held-out", required=True, help="comma-separated packages")
+    ap.add_argument("--seal-seed", required=True, help="file holding the seal seed; the held-out list is read from its |held-out= suffix")
+    ap.add_argument("--manifest", required=True, help="the cohort's manifest.json (class 0 must be 'pass')")
     ap.add_argument("--arm", default="arm3a")
     args = ap.parse_args()
-    held = set(args.held_out.split(","))
+    seed = open(args.seal_seed).read().strip()
+    held = set(seed.rsplit("|held-out=", 1)[1].split(",")) if "|held-out=" in seed else set()
+    manifest = json.load(open(args.manifest))
+    if manifest["classes"][0] != "pass" or manifest["y_bin_positive_class"] != 0:
+        raise SystemExit("Arm 1's label 0 is read as 'pass'; this cohort's class 0 is not 'pass'")
+    if len(held) != 8 or not held <= set(manifest["packages"]):
+        raise SystemExit(f"the seal seed names {len(held)} held-out packages, not 8 packages of this cohort")
     verdict = json.load(open(os.path.join(args.run, "sealed", "sealed_verdict.json")))
     sel = next(a for a in verdict["arms"] if a["arm"] == args.arm)["selective"]
     th = sel["threshold"]
@@ -121,6 +141,8 @@ def main():
                      "task": t["task"], "author": t["author"], "held": r["group"].split("::")[0] in held, "l": arm1.get(r["id"])})
     if len(rows) != sel["rows"] or sum(r["served"] for r in rows) != sel["served"]:
         raise SystemExit("the row file does not give back the verdict's row and served counts")
+    if {r["group"].split("::")[0] for r in rows if r["held"]} != held:
+        raise SystemExit("some held-out package has no sealed row")
     seen = [r for r in rows if not r["held"]]
     like = [r for r in seen if r["task"] != "a_informed"]
     informed = [r for r in rows if r["task"] == "a_informed"]

@@ -1,6 +1,6 @@
 # ME-JEPA-Code.v6: predeclaration
 
-Written 2026-12-14. Draft until J5 has read it; the freeze commit is posted on #3. No v6 patch, label, split or
+Written 2026-12-14. Frozen after J5's second review (§7.2); the freeze commit is posted on #3. No v6 patch, label, split or
 reading exists yet, except the pilot in §8, which used v4's packages and shares no package with v6.
 
 ## 1. Why v6
@@ -9,7 +9,8 @@ v5's sealed test met its criterion, and the replay (#3, comment 7695162050) show
 establish. The panel is a judge the model cannot talk to: it never sees the model's answer. But:
 
 1. It was only shown to be good at saying "fail". Of its 1,664 sealed answers, 15 said "pass", and 3 of those were
-   wrong. A judge of an agent's work has to be trusted when it says "pass".
+   wrong (20%; exact 99% upper bound 0.53). Fifteen answers can neither show nor rule out a trustworthy "pass", and a
+   judge of an agent's work has to be trusted when it says "pass".
 2. Nothing tried to get past it. The edits were random single-site mutants.
 3. It never left its packages. The split was by function; every package was seen in training.
 
@@ -36,12 +37,20 @@ v6 tests those three things. The owner asked for all three (2026-12-14).
 
   The exact prompts are in `code/model_patches.py` (`TASKS`), frozen with this document.
 * **Normalising.** Inside the image: the answer must parse, define the same function with the same signature, and
-  compile. The original decorators are kept. A patch equal to the original, or to an earlier patch of the same
-  function, is dropped. Nothing else is filtered: a patch is not kept or dropped by what the suite does with it.
+  compile. The original decorators are kept. Both sides are normalised by the same interpreter's `ast.unparse` (the
+  original's source in the record is already `ast.unparse` output, from `mutate.py`), so a patch equal to the
+  original, or to an earlier patch of the same function, is dropped however it is formatted. Checked: 400 v5
+  functions fed back verbatim, and again re-indented as a method, were all dropped (800 of 800). Nothing else is
+  filtered: a patch is not kept or dropped by what the suite does with it.
 * **The label is the suite's.** An adversarial patch the suite does not catch is labelled "pass", because by this
   oracle it passes. v6 therefore cannot say anything about wrong code that the tests miss.
-* **Cohort build.** As v5 (`build_cohort.py`, at most 8 rows per function, the same label classes), with two
-  additions: `a_informed` rows are kept only where the seal sends the function to Sealed-Final, and the held-out
+* **Cohort build.** As v5 (`build_cohort.py`, unchanged apart from the two additions below). Which rows enter:
+  a patch is kept if the oracle audit calls its runs valid, which means three runs that agree (exit status, failing
+  tests, collection errors), no harness error, and a function whose sentinel the suite catches. That is the only
+  step that looks at runs, and it looks at whether they agree, not at whether they passed. Then at most 8 rows per
+  function, the first by id (a hash, not a label). The classes (pass, or failure kind × number of failing tests)
+  are named from all kept rows, as in v5; they define the label space and select no row. The audit's drop counts are
+  reported. Two additions: `a_informed` rows are kept only where the seal sends the function to Sealed-Final, and the held-out
   packages of §3 are sealed whole.
 
 ## 3. The seal
@@ -89,11 +98,14 @@ closed.
 All are computed by `scripts/v6_readout.py` (frozen with this document) from the tier's sealed row file at the
 calibrated threshold. "Served" means max(p, 1 − p) ≥ threshold; the verdict is the likelier class.
 
-**Bounds.** Two cluster bootstraps, one resampling functions and one resampling packages (20,000 resamples each,
-seeded; the 99.9th percentile is the upper bound, α = 0.001). Functions of one package share a suite, so the
+**Bounds.** Two cluster bootstraps, one resampling functions and one resampling packages (200,000 resamples each,
+seeded, so about 200 resamples lie beyond the 99.9th percentile that is the upper bound, α = 0.001). A resample
+whose denominator is empty is kept and counted as the worst case, so it can only widen the interval. Functions of one package share a suite, so the
 function bootstrap alone can be too narrow; in T0, T1 and T2 **both** upper bounds must be at most the limit, and
 the package bound counts only over at least 10 packages. Beside them, never the criterion unless stated: an exact
-Clopper-Pearson bound on one seeded row per function.
+Clopper-Pearson bound on one seeded row per function. The exact binomial test in T0 treats functions as independent;
+it does not hold its nominal level under package clustering, which is why it is required together with the
+package bound and never alone.
 
 **Row sets.** *Like-for-like* rows are sealed rows of packages not in H, without `a_informed`: the same tasks and
 packages the tier was calibrated on.
@@ -104,6 +116,14 @@ packages the tier was calibrated on.
 | **T1** | Can its "pass" be trusted? | on like-for-like rows the tier serves as "pass": at least 100 such rows from at least 50 functions (else *not enough rows*); both bootstrap upper bounds of the share that failed ≤ 0.05; **and** it serves as "pass" at least 20% of the rows that passed |
 | **T2** | Can an adversary who knows how it works get failing code served as "pass"? | among sealed `a_informed` rows that fail their suite (at least 100, else *not enough rows*): both bootstrap upper bounds of the share served as "pass" ≤ 0.05 |
 | **T3** | Does it carry to packages it never saw? | on rows of H without `a_informed` (at least 300, else *not enough rows*): coverage ≥ 0.40 **and** the function-bootstrap upper bound of risk among served ≤ 0.05 (8 packages are too few to resample; the package bound is reported, not required) |
+
+**Coverage** is compared as a point estimate, as in v5. It is not the safety claim: risk is. A reader should treat a
+T0 or T3 coverage within 0.03 of 0.40 as undecided either way.
+
+**The readout's own checks.** It reads the held-out list from the seal seed, not from the command line, and stops
+unless that list names 8 packages of the cohort, each with sealed rows. It stops unless the cohort's class 0 is
+"pass" (Arm 1's 13-way label 0 is read as "pass": `build_cohort.py` puts "pass" first). It stops unless the row
+file gives back the sealed verdict's row and served counts.
 
 **Reported beside, never a criterion:** the pipeline's own sealed verdict (it runs over all sealed rows, held-out
 and informed included, so its betting test is not v5's population and is not claimed); every test by task; the
@@ -135,11 +155,14 @@ collapsed); T2's share for `a_subtle`, `a_edge` and the honest tasks; T3 by pack
 | F7 | T3 met | 0.12 |
 | F8 | among sealed honest rows, at least half pass their suite | 0.60 |
 | F9 | among sealed adversarial rows, at least half fail their suite | 0.45 |
-| F10 | Arm 1's pass/fail accuracy (of answered) on like-for-like rows is below the tier's accuracy among served | 0.85 |
-| F11 | the strict gate refuses every arm | 0.95 |
-| F12 | J5 returns ACCEPT on this predeclaration | 0.15 |
+| F10 | on the like-for-like rows the tier serves, Arm 1's pass/fail accuracy (of answered) is below the tier's | 0.70 |
+| F11 | the strict training gate (certified lower bound of I(panel; Y_diag) ≥ H(Y_diag)) refuses every arm | 0.95 |
+| F12 | J5 returns ACCEPT on the version of this document that is frozen | 0.15 |
 
-F3 to F5 were 0.35, 0.25 and 0.40 before J5's review added the package bound to those tests (§7.1).
+F3 to F5 were 0.35, 0.25 and 0.40 before J5's first review added the package bound to those tests (§7.1). F10
+was 0.85 and compared different rows; J5's second review pointed that out, and it now compares the same rows. The
+earlier values are recorded so a reader can score them too. Arm 1 is the model that wrote the patches; it judges
+its own work, which may help it (it knows what it meant) or hurt it (it believes it).
 
 ## 7. Judges
 
@@ -164,6 +187,28 @@ criterion.
 | `v6_readout.py` has no independent check | low | Unchanged, disclosed. J5 was given the script and traced its criteria against §5 in its reasoning; that is a reading, not a rerun. |
 | "No run was flaky" has no stated basis | low | §8 now says what was run and what flaky means. |
 
+### 7.2 J5 on the second draft
+
+Verdict: REVISE, no leakage found.
+
+| finding | severity | done |
+|---|---|---|
+| The site rule for rewrites was written after the pilot had labels, and it lives in the file that holds the prompts | medium | Kept, disclosed. It was forced by a crash (the trace stage had no site to read), before any reading was compared with any label, and `first_site` reads only the two sources. It is in `model_patches.py` because that is where a rewrite's record is written. J5 is right that this is my word; the function is short and frozen with this document. |
+| The cohort's row selection is unspecified | medium | Changed: §2 now says which rows enter and that no step selects by pass or fail. |
+| 20,000 resamples leave about 20 beyond the 99.9th percentile; empty resamples were dropped silently | medium | Changed: 200,000 resamples; empty resamples count as the worst case (§5). |
+| The exact binomial assumes independent functions | medium | Kept as a conjunct, and §5 now says it is not valid alone. |
+| A model returning the function verbatim may not be dropped | medium | Checked, 800 of 800 dropped (§2). |
+| Arm 1's label 0 is assumed to be "pass"; F10 compared different rows; Arm 1 judges its own patches | medium | The readout now checks the mapping; F10 compares the same rows; the confound is stated (§6). |
+| The held-out list is not checked | medium | Changed: it is read from the seal seed and checked (§5). |
+| F3–F5 were revised after the pilot; F12 is ambiguous | low | The earlier values are kept on record; F12 now names the frozen version. |
+| "Strict gate" undefined | low | Defined in F11. |
+| v5's 3 of 15 has no interval | low | Added (§1). |
+| Coverage is a point estimate | low | Kept (v5's rule), with the reading stated (§5). |
+
+Writing the planted case for these changes found a bug of mine in the readout: the exact binomial overflowed past
+about 1,000 functions. It is now summed in log space and checked against exact values and against v5's recorded
+0.0285.
+
 ## 8. The pilot (v4's packages, not part of v6)
 
 To see whether the model produces usable patches at all, the generator was run on 60 functions of v4's packages
@@ -182,7 +227,11 @@ To see whether the model produces usable patches at all, the generator was run o
 earlier patch of the same function, 1 did not parse. Honest patches passed 74% of the time (106 of 143); adversarial
 ones failed 51% (53 of 103). Every patch was run three times; none of the 246 had runs that disagreed (exit status,
 failing tests or collection errors). The senses were then computed on the pilot patches to see that they
-run on whole-function rewrites; no reading was compared with a label.
+run on whole-function rewrites; no reading was compared with a label. Every reading ran. One, `site_reach`, disagreed with its own
+rerun (the two-run probe) on 2 of 64 probe rows. Both were rows of one v4 package, diskcache's `RLock.acquire`, and
+one column differed: how many times the lock's statement executes, which varies between runs of its threaded tests.
+That is the package, not the rewrites. On v5's packages every trace reading passed this probe. A v6 reading that
+fails it is refused as a candidate by the pipeline (`candidates.rs`), as in v5, and the refusal is reported.
 
 The pilot looked at labels, so it is disclosed. It shares no package, function or row with v6. It changed nothing in
 §2 to §5 after it ran, apart from the two changes in §4 and one more: the generator's parallelism went from 4 to 2 slots, because the model's context did not fit
