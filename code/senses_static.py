@@ -63,7 +63,7 @@ def kind(a, b, path):
         return "stmt_dropped"
     if isinstance(a, (ast.Break, ast.Continue)) and isinstance(b, (ast.Break, ast.Continue)):
         return "break_continue"
-    if isinstance(a, ast.Call) and isinstance(b, ast.Call) and len(a.args) >= 2 and ast.dump(a.args[0]) == ast.dump(b.args[1]):
+    if isinstance(a, ast.Call) and isinstance(b, ast.Call) and len(a.args) >= 2 and len(b.args) >= 2 and ast.dump(a.args[0]) == ast.dump(b.args[1]):
         return "args_swapped"
     if isinstance(a, ast.Name) and any(isinstance(p, ast.Raise) for p in path[-2:]):
         return "raise_type"
