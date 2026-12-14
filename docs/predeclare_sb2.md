@@ -1,6 +1,6 @@
 # ShadowBox.v2: predeclaration
 
-Written 2026-12-14, before the v2 world exists. Its generator seed and its split seal both come from one drand
+Written 2026-12-14, before the v2 world exists; frozen after J5's review (§6.1). Its generator seed and its split seal both come from one drand
 round that does not yet exist (§2). The owner asked for the strategy with the highest probability of passing
 calyxforge and left the choices to me.
 
@@ -98,6 +98,28 @@ upper bound of the held-out joint log-loss, at least 0.85 × H(Y).
 - **No J4 for ShadowBox:** `judge_numbers.py` is written for the code world's selective tier, and no independent
   recomputation of the assay's log-loss certificate exists. That is a gap, stated here.
 - All of these except drand and the generator truth are code I wrote.
+
+### 6.1 J5 on the draft, and what changed
+
+J5 read the draft and `scripts/sb_v2.sh`. Verdict: **REVISE**. Verbatim:
+`var/review/predeclaration_sb2/review_20261214T091937Z.json` on the build host. The document is frozen after this
+one round; every finding is answered here.
+
+| J5 finding | severity | answer |
+|---|---|---|
+| `--planted-truth` is a second channel for the generator's truth into the assay | high | **It is not the generator's truth.** `scripts/planted_truth.py` takes only a class count and a group count and returns the true bits of the gate's own **planted** control signals (synthetic signals the gate must find). It reads no label, no shadow and no truth file, so it is the same file in any world with the same split sizes. It is how the gate knows whether it can see a weak signal, as in every run since v1. |
+| The planted-truth file is keyed to the Eval-Certify split, so threshold tuning against its labels would go undetected | high | Same answer: it holds no labels. The group count is a public property of the seal. |
+| Training, kernel and gate steps get the whole store, with no visible split restriction | high | The restriction is in the code, not the script. Every reader goes through the role-checked CLI or loader. The proposer (`track_a.py`) receives Design-Train ids only, through `autosense read-split --role proposer`. Asking for Eval-Certify or Sealed-Final as proposer is refused with `ERR_SPLIT_ISOLATION_VIOLATION` (#4, edge case 1; test `phase1_fsv`). `measure-kernel` and `gate-probe` read design splits and Eval-Certify queries only. Sealed-Final is read only by `open-sealed-test`, which sets a single-use flag in the store; a second opening is refused (#4, edge case 2). |
+| Weakest-first was chosen because v1 missed the floor by one, and "the extra senses add no information" | high | The timing is disclosed and stands on record: the rule was chosen after v1, on a different world, and is fixed here before v2 exists. "Add no information" misreads §1. Under weakest-first each constant encoder is admitted only if the **lower** bound of its conditional gain is ≥ 0.05 bits beyond the senses already seated; each carries its own identity bits. They added nothing only when seated **after** the outcome head, which already implied them. The floor counts senses that each certified bits in the order the gate seated them. |
+| The design objective is the probability of passing, and methods were chosen on a dev world from the same generator | medium | Disclosed. The dev world (seed 4242) shares the generator and nothing else. No criterion, constant, level or estimator option was chosen there. |
+| The Hellman-Raviv conversion has no derivation | medium | Hellman and Raviv (1970): the Bayes error is at most H(Y \| X) / 2, in bits. The gate bounds H(Y \| X) by the certified deficit, H(Y) minus the certified lower bound. That lower bound is Eval entropy minus the 99.9% upper bound of held-out log-loss, from a cluster bootstrap that resamples trajectories, 20,000 resamples (`train_gate.rs`, `hellman_raviv_ceiling`). This is the v1 gate, unchanged. |
+| The number of shots varies with the data, and no multiplicity correction is declared | medium | The correction is the contract's: every certification is one shot of a 50-shot ledger, at α = 0.05 / 50 = 0.001 each (Bonferroni over the whole budget, whatever the number spent). A shot is reserved in the hash-chained ledger before Eval-Certify is read. |
+| Splits are not shown to be atom-disjoint | medium | Splits are by lineage group: every atom of a trajectory falls in one split (`seal-splits` groups by `atoms.jsonl`'s `group`). No trajectory sits in two splits. Memorising training atoms therefore cannot reach a held-out row. The dev world's memorisation showed up exactly as a held-out loss above chance. |
+| "A linear reader cannot form the outcome from the constants" is asserted | medium | It is a property of the world: y's parity is (k1 + k3) mod 2, an XOR, which no linear softmax over separate readings of k1 and k3 can express. On the dev world, the residual head was admitted on the outcome after all five constants: that is the demonstration. "The outcome plus k1 and k2 determine k3 and k4" is consistent with it: that is a statement about identity bits given the outcome, not about a linear reader. |
+| One dev world cannot calibrate the forecasts | medium | Agreed. They are forecasts, scored by Brier after the seal. |
+| J5's brief is mine, and J4 is dropped | high | Both stand as stated in §6. No other author is available to me. The criterion that decides is computed by the assay. That is a known gap, and the report will repeat it. |
+| The sealed split can be recomputed by anyone from the public seed | low | Intended. The seal gives commitment, not secrecy: anyone can check which rows are sealed. Integrity comes from the proposer's role isolation and the single-use flag. |
+| The round formula `ceil(...) + 1` skips a round on a boundary | low | Round r starts at genesis + (r − 1) × 30. The first r with that time ≥ T + 600 is r = ceil((T + 600 − genesis) / 30) + 1, including on a boundary. Unchanged; it is the v4 and v5 rule.
 
 ## 7. The design study behind it: dev world seed 4242, never used again
 
