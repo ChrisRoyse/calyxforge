@@ -57,6 +57,9 @@ def main():
     ap.add_argument("--only", nargs="*", default=None, help="keep these packages only")
     ap.add_argument("--exclude", nargs="*", default=[], help="drop these packages (held out for a rehearsal cohort)")
     ap.add_argument("--max-per-function", type=int, default=0, help="keep at most this many rows per function (0: no cap)")
+    ap.add_argument("--sealed-only-tasks", nargs="*", default=[], help="patches of these operators are kept only for functions the seal sends to Sealed-Final")
+    ap.add_argument("--seal-seed", help="the seed seal-splits will be given (needed with --sealed-only-tasks)")
+    ap.add_argument("--held-out", nargs="*", default=[], help="packages whose every function is sealed (seal-splits --held-out)")
     args = ap.parse_args()
     valid = {a["id"] for a in map(json.loads, open(args.audits)) if a["oracle_valid"]}
     image = json.load(open(os.path.join(args.raw, "image.json")))
@@ -73,6 +76,15 @@ def main():
             fails = sorted(f[0] for f in first[m["id"]]["failures"])
             rows.append({"m": m, "arch": arch, "bucket": bucket, "item": m["group"] + "|" + (fails[0] if fails else "PASS" if arch == "pass" else "NO_TEST_REACHED")})
     rows.sort(key=lambda r: r["m"]["id"])
+    dropped_unsealed = 0
+    if args.sealed_only_tasks:
+        # autosense::split::assign, restated: the split is a public function of the seed and the function's name, so this reads no row.
+        def sealed(group):
+            d = hashlib.sha256(b"autosense.split.v1\x1f" + args.seal_seed.encode() + b"\x1f" + group.encode()).digest()
+            return group.split("::")[0] in args.held_out or int.from_bytes(d[:8], "big") % 10_000 >= 8_000
+        before = len(rows)
+        rows = [r for r in rows if r["m"]["operator"] not in args.sealed_only_tasks or sealed(r["m"]["group"])]
+        dropped_unsealed = before - len(rows)
     # At most MAX_PER_FUNCTION rows per function, the first by id: the D22 calibration needs a bound on rows per function fixed before any label is read.
     kept, per = [], collections.Counter()
     for r in rows:
@@ -117,7 +129,7 @@ def main():
         "dataset": args.dataset, "atoms": n, "groups": len(groups), "items": len({r["item"] for r in rows}), "packages": sorted({r["m"]["package"] for r in rows}),
         "image_id": image["image_id"], "classes": classes, "class_counts": {c: labels[c] for c in classes}, "y_diag_entropy_bits": round(h(labels), 4),
         "y_bin_positive_class": 0, "y_bin_pass_share": round(labels["pass"] / n, 4),
-        "y_bin_entropy_bits": round(h({"p": labels["pass"], "f": n - labels["pass"]}), 4), "raw_class_counts": dict(sorted(counts.items())), "min_share": MIN_SHARE, "packages_only": args.only, "packages_excluded": args.exclude, "max_per_function": args.max_per_function, "dropped_by_function_cap": dropped_cap,
+        "y_bin_entropy_bits": round(h({"p": labels["pass"], "f": n - labels["pass"]}), 4), "raw_class_counts": dict(sorted(counts.items())), "min_share": MIN_SHARE, "packages_only": args.only, "packages_excluded": args.exclude, "max_per_function": args.max_per_function, "dropped_by_function_cap": dropped_cap, "sealed_only_tasks": args.sealed_only_tasks, "held_out": sorted(args.held_out), "dropped_outside_sealed": dropped_unsealed,
         "sha256": {f: sha(os.path.join(args.out, f)) for f in ("atoms.jsonl", "anchors.jsonl", "shadows.jsonl", "code_atoms.jsonl")},
     }
     json.dump(info, open(os.path.join(args.out, "manifest.json"), "w"), indent=1, sort_keys=True)

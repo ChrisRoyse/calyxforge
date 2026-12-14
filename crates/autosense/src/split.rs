@@ -103,6 +103,35 @@ pub fn seal(
     seed: &str,
     atoms: &[AtomRef],
 ) -> Result<(SealManifest, BTreeMap<String, Split>)> {
+    seal_held_out(dataset, seed, atoms, &[])
+}
+
+/// The suffix a seed must carry when packages are held out, so the manifest records them.
+pub fn held_out_suffix(packages: &[String]) -> String {
+    format!("|held-out={}", packages.join(","))
+}
+
+/// As `seal`, but every lineage group of a held-out package (a group named `package::...`) goes to
+/// Sealed-Final whatever its hash. No design or calibration split then holds any row of those packages.
+/// The seed must end with `held_out_suffix(packages)`: the manifest stores the seed, so it stores the list.
+pub fn seal_held_out(
+    dataset: &str,
+    seed: &str,
+    atoms: &[AtomRef],
+    held_out: &[String],
+) -> Result<(SealManifest, BTreeMap<String, Split>)> {
+    if !held_out.is_empty() {
+        let mut sorted = held_out.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        if sorted != held_out || held_out.iter().any(|p| p.trim().is_empty() || p.contains(',') || p.contains("::")) {
+            return Err(invalid("held-out packages must be sorted, unique, non-blank names".into(), "pass them sorted"));
+        }
+        if !seed.ends_with(&held_out_suffix(held_out)) {
+            return Err(invalid("the seed does not name the held-out packages".into(), "end the seed with |held-out=<the same comma-separated list>"));
+        }
+    }
+    let forced = |group: &str| held_out.iter().any(|p| group.strip_prefix(p.as_str()).is_some_and(|rest| rest.starts_with("::")));
     if dataset.trim().is_empty() || seed.trim().is_empty() {
         return Err(invalid("dataset and seed must be non-blank".into(), "name both"));
     }
@@ -116,7 +145,7 @@ pub fn seal(
                 "every atom needs an id and the lineage group it must stay with",
             ));
         }
-        let s = assign(seed, &a.group);
+        let s = if forced(&a.group) { Split::SealedFinal } else { assign(seed, &a.group) };
         if assignment.insert(a.id.clone(), s).is_some() {
             return Err(invalid(
                 format!("duplicate atom id '{}'", a.id),

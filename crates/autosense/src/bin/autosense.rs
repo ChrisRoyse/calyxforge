@@ -3,7 +3,7 @@
 use autosense::error::{Code, Refusal, Result};
 use autosense::ledger::Ledger;
 use autosense::sealed::{open_sealed, persist_seal, read_split};
-use autosense::split::{AtomRef, Split, seal};
+use autosense::split::{AtomRef, Split, seal_held_out};
 use autosense::train_gate::{GateInput, train_gate_bounded};
 use autosense::{Role, Store};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -38,6 +38,10 @@ enum Cmd {
         atoms: PathBuf,
         #[arg(long)]
         seed: String,
+        /// Packages whose every function goes to Sealed-Final (comma-separated, sorted). The seed must end
+        /// with `|held-out=<this list>`.
+        #[arg(long, value_delimiter = ',')]
+        held_out: Vec<String>,
     },
     /// Judge a raw oracle record (repeatability, base suites, and with
     /// --mutation-check whether each function's suite notices a broken body)
@@ -145,7 +149,7 @@ fn run(cli: Cli) -> Result<Value> {
             Ledger::new(&store).append(autosense::EntryKind::Note, "audit-oracle", json!({ "dataset": dataset, "summary": summary }))?;
             Ok(json!({ "status": "audited", "dataset": dataset, "summary": summary, "audits": out }))
         }
-        Cmd::SealSplits { store, dataset, atoms, seed } => {
+        Cmd::SealSplits { store, dataset, atoms, seed, held_out } => {
             // An atom that names an oracle is sealed only with a valid audit on record.
             let declared = std::fs::read_to_string(&atoms).unwrap_or_default().lines().any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["oracle"].is_string()));
             let atoms = read_atoms(&atoms)?;
@@ -154,7 +158,7 @@ fn run(cli: Cli) -> Result<Value> {
             if declared {
                 autosense::oracle::require_valid(&store, &dataset, &atoms.iter().map(|a| a.id.clone()).collect::<Vec<_>>())?;
             }
-            let (manifest, assignment) = seal(&dataset, &seed, &atoms)?;
+            let (manifest, assignment) = seal_held_out(&dataset, &seed, &atoms, &held_out)?;
             persist_seal(&store, &manifest, &assignment)?;
             Ok(json!({ "status": "sealed", "manifest": manifest }))
         }

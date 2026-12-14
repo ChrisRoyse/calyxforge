@@ -16,6 +16,7 @@ set -euo pipefail
 # IMAGE, MODEL, MODEL_SHA, LLM_MIB, LLM_CTX (proposer), PANEL and REPORT (sleep: where the panel and its report go).
 # v4 knobs (each defaults to the v3 behaviour): SEAL_SEED, MAX_PER_FUNCTION, FORK_REPLAY=1, MAX_SHOTS (per sleep),
 # KB (kernel+ward binary), KERNEL_GRAPHS, ARM1_PARALLEL, SELECTIVE (arms with a D22 calibration).
+# v6 knobs: COHORT_ARGS (extra build_cohort.py arguments), HELD_OUT (comma-separated packages sealed whole).
 D=${DS:-mejepa-code.v2}; DATA=var/data/$D; RAW=${RAWDIR:-$DATA/raw}; STORE=var/store/$D; RUN=var/run/$D; IMAGE=${IMAGE:-autosense-code-oracle:v2}
 BIN=${BIN:-target/release}; STORE=${STORE_DIR:-$STORE}; C=(--store "$STORE" --data "$DATA" --dataset "$D")
 MODEL=${MODEL:-var/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf}; MODEL_SHA=${MODEL_SHA:-509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c}
@@ -25,8 +26,8 @@ mkdir -p "$RUN"
 case "$1" in
 cohort)
   $BIN/autosense audit-oracle --store "$STORE" --dataset "$D" --runs "$RAW" --docker-repeats 3 --mutation-check --out "$RUN/oracle_audits.jsonl" | tee "$RUN/oracle_audit.json"; echo
-  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D" ${PKG_ARGS:-} ${MAX_PER_FUNCTION:+--max-per-function $MAX_PER_FUNCTION}; echo
-  $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "${SEAL_SEED:-$D-seal-20261210}" | cut -c1-900; echo
+  python3 code/build_cohort.py --raw "$RAW" --audits "$RUN/oracle_audits.jsonl" --out "$DATA" --dataset "$D" ${PKG_ARGS:-} ${MAX_PER_FUNCTION:+--max-per-function $MAX_PER_FUNCTION} ${COHORT_ARGS:-}; echo
+  $BIN/autosense seal-splits --store "$STORE" --dataset "$D" --atoms "$DATA/atoms.jsonl" --seed "${SEAL_SEED:-$D-seal-20261210}" ${HELD_OUT:+--held-out $HELD_OUT} | cut -c1-900; echo
   ;;
 truth)
   python3 - "$STORE" "$DATA" "$D" "$BIN" > "$RUN/planted_truth.json" <<'PY'
