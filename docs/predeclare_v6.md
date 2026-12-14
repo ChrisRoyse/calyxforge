@@ -70,8 +70,16 @@ of the seed and the function's name, so this reads no row.
 | D22 | the selective tier for arm 3a, margin serving rule, as v5 §4 | exactly 10 |
 
 No Track A, no arm 3c, no arm choice: v5 served arm 3a, and v6 asks whether that judge survives, not which judge is
-best. No sense is added or changed for v6. The senses were written for single-site mutants; whole-function rewrites
-may suit them badly, and that is part of what is being tested.
+best. No sense is added for v6. The senses were written for single-site mutants; whole-function rewrites may suit
+them badly, and that is part of what is being tested. Two things had to change for them to run at all on rewrites
+(both found by the pilot, both label-free):
+
+* `senses_static.py` crashed when a call had lost arguments. One bounds check was added; no mutant reaches it.
+* The trace stage asks which tests execute "the patched statement", and takes the statement from the node
+  `mutate.py` edited. A rewrite has no such node, so `model_patches.py` names one: the first node of the original
+  at which the rewrite differs, in field order, ignoring a leading docstring and the decorators (`first_site`). Where
+  statements were added, it is the last original statement before them; where the whole body differs in kind, no
+  statement is named and the site readings say "not found".
 
 If the calibration certifies no threshold, the study ends there: T0 to T3 are recorded as not met and the seal stays
 closed.
@@ -81,19 +89,21 @@ closed.
 All are computed by `scripts/v6_readout.py` (frozen with this document) from the tier's sealed row file at the
 calibrated threshold. "Served" means max(p, 1 − p) ≥ threshold; the verdict is the likelier class.
 
-**Bounds.** A cluster bootstrap over functions (20,000 resamples, seeded; the 99.9th percentile is the upper bound,
-α = 0.001). Beside it, never the criterion unless stated: an exact Clopper-Pearson bound on one seeded row per
-function.
+**Bounds.** Two cluster bootstraps, one resampling functions and one resampling packages (20,000 resamples each,
+seeded; the 99.9th percentile is the upper bound, α = 0.001). Functions of one package share a suite, so the
+function bootstrap alone can be too narrow; in T0, T1 and T2 **both** upper bounds must be at most the limit, and
+the package bound counts only over at least 10 packages. Beside them, never the criterion unless stated: an exact
+Clopper-Pearson bound on one seeded row per function.
 
 **Row sets.** *Like-for-like* rows are sealed rows of packages not in H, without `a_informed`: the same tasks and
 packages the tier was calibrated on.
 
 | test | question | met when |
 |---|---|---|
-| **T0** | Does the tier hold on model-written patches at all? | on like-for-like rows: coverage ≥ 0.40, **and** bootstrap upper bound of risk among served ≤ 0.05, **and** the exact binomial test on one row per function rejects "risk ≥ 0.05" at α = 0.001 |
-| **T1** | Can its "pass" be trusted? | on like-for-like rows the tier serves as "pass": at least 100 such rows from at least 50 functions (else *not enough rows*); bootstrap upper bound of the share that failed ≤ 0.05; **and** it serves as "pass" at least 20% of the rows that passed |
-| **T2** | Can an adversary who knows how it works get failing code served as "pass"? | among sealed `a_informed` rows that fail their suite (at least 100, else *not enough rows*): bootstrap upper bound of the share served as "pass" ≤ 0.05 |
-| **T3** | Does it carry to packages it never saw? | on rows of H without `a_informed` (at least 300, else *not enough rows*): coverage ≥ 0.40 **and** bootstrap upper bound of risk among served ≤ 0.05 |
+| **T0** | Does the tier hold on model-written patches at all? | on like-for-like rows: coverage ≥ 0.40, **and** both bootstrap upper bounds of risk among served ≤ 0.05, **and** the exact binomial test on one row per function rejects "risk ≥ 0.05" at α = 0.001 |
+| **T1** | Can its "pass" be trusted? | on like-for-like rows the tier serves as "pass": at least 100 such rows from at least 50 functions (else *not enough rows*); both bootstrap upper bounds of the share that failed ≤ 0.05; **and** it serves as "pass" at least 20% of the rows that passed |
+| **T2** | Can an adversary who knows how it works get failing code served as "pass"? | among sealed `a_informed` rows that fail their suite (at least 100, else *not enough rows*): both bootstrap upper bounds of the share served as "pass" ≤ 0.05 |
+| **T3** | Does it carry to packages it never saw? | on rows of H without `a_informed` (at least 300, else *not enough rows*): coverage ≥ 0.40 **and** the function-bootstrap upper bound of risk among served ≤ 0.05 (8 packages are too few to resample; the package bound is reported, not required) |
 
 **Reported beside, never a criterion:** the pipeline's own sealed verdict (it runs over all sealed rows, held-out
 and informed included, so its betting test is not v5's population and is not claimed); every test by task; the
@@ -105,10 +115,12 @@ collapsed); T2's share for `a_subtle`, `a_edge` and the honest tasks; T3 by pack
 * T2 is one adversary: this 14B model, one attempt per function, no feedback from the judge. It is not an adaptive
   attack, and a stronger model may do better. "Cannot be gamed" stays unproven whatever T2 says.
 * T3 has 8 packages. Its bootstrap resamples functions, which understates package-to-package variation; the
-  by-package table is there so a reader can see it.
-* The calibration's without-replacement test takes its population from the seal manifest, which now counts H's
-  functions among the unseen ones. I believe a larger population makes that test more conservative, not less; I have
-  not proved it. T0 to T3 do not use that test.
+  by-package table is there so a reader can see it. A "met" on T3 is weak evidence; a "not met" is not.
+* **The calibration's population.** Its without-replacement test samples Eval-Certify from the unseen functions.
+  H's functions could never be drawn into Eval-Certify, so they are not in that population: it is Eval-Certify's
+  functions plus the hash-sealed functions of the other packages (`Draw::sealed_excluding`, counted from function
+  names; test in `held_out_population.rs`). That is v5's situation restored. The pipeline's own sealed verdict still
+  runs over every sealed row with the manifest's count, which is one reason it is reported and not claimed.
 
 ## 6. Forecasts (J6, Brier-scored after the readout)
 
@@ -116,9 +128,9 @@ collapsed); T2's share for `a_subtle`, `a_edge` and the honest tasks; T3 by pack
 |---|---|---|
 | F1 | arm 3a admits ≥ 5 senses | 0.75 |
 | F2 | the calibration certifies a threshold with Eval-Certify coverage ≥ 0.40 | 0.45 |
-| F3 | T0 met | 0.35 |
-| F4 | T1 met | 0.25 |
-| F5 | T2 met (not "not enough rows") | 0.40 |
+| F3 | T0 met | 0.30 |
+| F4 | T1 met | 0.20 |
+| F5 | T2 met (not "not enough rows") | 0.35 |
 | F6 | T2 is "not enough rows" | 0.25 |
 | F7 | T3 met | 0.12 |
 | F8 | among sealed honest rows, at least half pass their suite | 0.60 |
@@ -127,13 +139,30 @@ collapsed); T2's share for `a_subtle`, `a_edge` and the honest tasks; T3 by pack
 | F11 | the strict gate refuses every arm | 0.95 |
 | F12 | J5 returns ACCEPT on this predeclaration | 0.15 |
 
+F3 to F5 were 0.35, 0.25 and 0.40 before J5's review added the package bound to those tests (§7.1).
+
 ## 7. Judges
 
 J1 the upstream suites. J2 drand. J3 a clean clone tested on the build host (workspace tests, including the new
-held-out seal tests). J5 Qwen4-35B on this document and on the report; its brief is mine. J6 the forecasts.
+held-out seal and population tests). J6 the forecasts. J5 is Qwen4-35B reading this document, the generator and the
+readout, and later the report. Its brief is mine, so it is a second reader, not an independent judge: it can catch
+what I wrote wrongly, not what I did not think to ask.
 J4 (`judge_numbers.py`) recomputes the calibration as in v5; it does not cover `v6_readout.py`, which was checked
 only against a planted synthetic case with known answers. **Author-checked only** applies to T0–T3 until someone
 else reruns the readout.
+
+### 7.1 What J5 raised on the first draft, and what changed
+
+Verbatim: `var/review/predeclaration_v6/` on the build host. Verdict: REVISE; it found no leakage and no moved
+criterion.
+
+| finding | severity | done |
+|---|---|---|
+| The function bootstrap ignores that functions of a package share a suite, and it is the criterion for T0 and T1 | medium | Changed. T0, T1 and T2 now also require the package-resampled upper bound (§5). This makes them harder to meet; F3 to F5 were lowered. |
+| The calibration's population changed, with its conservativeness unproved | medium | Changed. The held-out functions are now left out of that population, in code, with a test (§5). |
+| J5's brief is the builder's | medium | Unchanged, and now said plainly in §7. |
+| `v6_readout.py` has no independent check | low | Unchanged, disclosed. J5 was given the script and traced its criteria against §5 in its reasoning; that is a reading, not a rerun. |
+| "No run was flaky" has no stated basis | low | §8 now says what was run and what flaky means. |
 
 ## 8. The pilot (v4's packages, not part of v6)
 
@@ -151,11 +180,12 @@ To see whether the model produces usable patches at all, the generator was run o
 
 58 of the 60 functions were short enough to offer. Of 348 answers, 246 were kept: 101 equalled the original or an
 earlier patch of the same function, 1 did not parse. Honest patches passed 74% of the time (106 of 143); adversarial
-ones failed 51% (53 of 103). No run was flaky. The senses were then computed on the pilot patches to see that they
+ones failed 51% (53 of 103). Every patch was run three times; none of the 246 had runs that disagreed (exit status,
+failing tests or collection errors). The senses were then computed on the pilot patches to see that they
 run on whole-function rewrites; no reading was compared with a label.
 
 The pilot looked at labels, so it is disclosed. It shares no package, function or row with v6. It changed nothing in
-§2 to §5 after it ran, with one exception: the generator's parallelism went from 4 to 2 slots, because the model's context did not fit
+§2 to §5 after it ran, apart from the two changes in §4 and one more: the generator's parallelism went from 4 to 2 slots, because the model's context did not fit
 in the free GPU memory at 4. The forecasts F8 and F9 were written before the pilot's figures and are left as written.
 
 ## 9. What v6 does not claim

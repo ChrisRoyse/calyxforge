@@ -6,9 +6,9 @@ sealed verdict, which task wrote each patch, and the held-out package list. Comp
 the four tests of docs/predeclare_v6.md section 5 and says for each: met, not met, or
 not enough rows. It fits nothing and chooses nothing.
 
-Bounds: a cluster bootstrap over functions (20,000 resamples, seeded, the 99.9th
-percentile as the one-sided upper bound), and beside it an exact Clopper-Pearson
-bound on one seeded row per function.
+Bounds: a cluster bootstrap over functions and another over packages (20,000 resamples
+each, seeded, the 99.9th percentile as the one-sided upper bound), and beside them an
+exact Clopper-Pearson bound on one seeded row per function.
 """
 import argparse
 import collections
@@ -19,6 +19,7 @@ import os
 import random
 
 ALPHA, N_BOOT, RISK, COVERAGE = 0.001, 20000, 0.05, 0.40
+MIN_PACKAGES = 10  # a package-resampled bound over fewer packages is not accepted as a bound
 
 
 def jsonl(path):
@@ -42,24 +43,26 @@ def cp_upper(k, n, alpha=ALPHA):
 
 def ratio(rows, num, den, name):
     """Share of `den` rows that are `num`, with both bounds. Rows are (function, row) pairs."""
-    by = collections.defaultdict(lambda: [0, 0])
-    for r in rows:
-        if den(r):
-            by[r["group"]][1] += 1
-            by[r["group"]][0] += int(num(r))
-    # Functions with no row in the denominator still take a place in the resample: the split drew functions, not rows.
-    clusters = [tuple(by[g]) if g in by else (0, 0) for g in sorted({r["group"] for r in rows})]
-    k, n = sum(c[0] for c in clusters), sum(c[1] for c in clusters)
-    rng = random.Random(f"v6-readout|{name}")
-    stats = []
-    for _ in range(N_BOOT):
-        pick = rng.choices(clusters, k=len(clusters))
-        d = sum(c[1] for c in pick)
-        if d:
-            stats.append(sum(c[0] for c in pick) / d)
-    stats.sort()
-    upper = stats[min(len(stats) - 1, math.ceil((1 - ALPHA) * len(stats)) - 1)] if stats else None
-    lower = stats[max(0, math.floor(ALPHA * len(stats)))] if stats else None
+    def boot(key, tag):
+        by = collections.defaultdict(lambda: [0, 0])
+        for r in rows:
+            if den(r):
+                by[key(r)][1] += 1
+                by[key(r)][0] += int(num(r))
+        # Clusters with no row in the denominator still take a place in the resample: the split drew functions, not rows.
+        clusters = [tuple(by[g]) if g in by else (0, 0) for g in sorted({key(r) for r in rows})]
+        rng = random.Random(f"v6-readout|{name}|{tag}")
+        stats = []
+        for _ in range(N_BOOT):
+            pick = rng.choices(clusters, k=len(clusters))
+            d = sum(c[1] for c in pick)
+            if d:
+                stats.append(sum(c[0] for c in pick) / d)
+        stats.sort()
+        return (stats[max(0, math.floor(ALPHA * len(stats)))], stats[min(len(stats) - 1, math.ceil((1 - ALPHA) * len(stats)) - 1)], len(clusters)) if stats else (None, None, len(clusters))
+    k, n = sum(int(num(r)) for r in rows if den(r)), sum(1 for r in rows if den(r))
+    lower, upper, _ = boot(lambda r: r["group"], "function")
+    _, pkg_upper, n_pkg = boot(lambda r: r["group"].split("::")[0], "package")
     # One seeded row per function among the denominator rows.
     one_k = one_n = 0
     groups = collections.defaultdict(list)
@@ -70,8 +73,13 @@ def ratio(rows, num, den, name):
         rs = sorted(groups[g], key=lambda r: hashlib.sha256(f"v6-pick|{name}|{r['id']}".encode()).hexdigest())
         one_n += 1
         one_k += int(num(rs[0]))
-    return {"count": k, "of": n, "share": k / n if n else None, "functions": len(groups), "bootstrap_lower": lower, "bootstrap_upper": upper,
+    return {"count": k, "of": n, "share": k / n if n else None, "functions": len(groups), "bootstrap_lower": lower, "bootstrap_upper": upper, "package_bootstrap_upper": pkg_upper, "packages": n_pkg,
             "one_per_function": {"count": one_k, "of": one_n, "clopper_pearson_upper": cp_upper(one_k, one_n), "p_value_share_at_least_0.05": binom_cdf(one_k, one_n, RISK) if one_n else None}}
+
+
+def both(v):
+    """The function-resampled and the package-resampled upper bounds are both at most the limit."""
+    return bool(v["bootstrap_upper"] is not None and v["bootstrap_upper"] <= RISK and v["package_bootstrap_upper"] is not None and v["package_bootstrap_upper"] <= RISK and v["packages"] >= MIN_PACKAGES)
 
 
 def tier(rows, name):
@@ -122,14 +130,14 @@ def main():
 
     t0 = tier(like, "T0")
     one = t0["risk_among_served"]["one_per_function"]
-    t0["met"] = bool(t0["coverage"]["share"] >= COVERAGE and t0["risk_among_served"]["bootstrap_upper"] is not None and t0["risk_among_served"]["bootstrap_upper"] <= RISK
+    t0["met"] = bool(t0["coverage"]["share"] >= COVERAGE and both(t0["risk_among_served"])
                      and one["p_value_share_at_least_0.05"] is not None and one["p_value_share_at_least_0.05"] <= ALPHA)
     out["T0_tier_on_unseen_functions"] = t0
 
     t1 = ratio(like, lambda r: r["y"] == 0, said_pass, "T1")
     t1["recall_of_passing_rows"] = ratio(like, said_pass, lambda r: r["y"] == 1, "T1|recall")
     enough = t1["of"] >= 100 and t1["functions"] >= 50
-    t1["met"] = (bool(t1["bootstrap_upper"] <= RISK and t1["recall_of_passing_rows"]["share"] >= 0.20) if enough else "not enough rows")
+    t1["met"] = (bool(both(t1) and t1["recall_of_passing_rows"]["share"] >= 0.20) if enough else "not enough rows")
     out["T1_pass_verdicts"] = t1
 
     out["T2_adversary"] = {}
@@ -140,7 +148,7 @@ def main():
         v["refused_among_failing"] = sum(1 for r in sub if r["y"] == 0 and not r["served"])
         out["T2_adversary"][name] = v
     inf = out["T2_adversary"]["informed_sealed_only"]
-    inf["met"] = bool(inf["bootstrap_upper"] <= RISK) if inf["of"] >= 100 else "not enough rows"
+    inf["met"] = both(inf) if inf["of"] >= 100 else "not enough rows"
 
     t3 = tier(held_like, "T3")
     t3["met"] = (bool(t3["coverage"]["share"] >= COVERAGE and t3["risk_among_served"]["bootstrap_upper"] is not None and t3["risk_among_served"]["bootstrap_upper"] <= RISK)

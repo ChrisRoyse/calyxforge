@@ -784,7 +784,7 @@ fn selective_probe(common: &Common, arm: &str, report: &Path, sealed_draw_arithm
     let (cb, cands, name) = selective_inputs(common, &c, arm)?;
     let grid = design_grid(&cb, &cands)?;
     let mut draw = if sealed_draw_arithmetic {
-        let mut d = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
+        let mut d = calibration_draw(common, &store)?;
         // Design-Select may hold more functions than the unseen splits; the exercise needs N >= n.
         let n = cb.rows(Split::DesignSelect).iter().map(|i| cb.group[*i]).collect::<std::collections::BTreeSet<_>>().len();
         d.population = d.population.map(|p| p.max(n));
@@ -804,6 +804,25 @@ fn selective_probe(common: &Common, arm: &str, report: &Path, sealed_draw_arithm
 }
 
 /// SERVE_RULE=margin: the v5 serving rule (predeclaration v5). Unset or loosest: v4's, the loosest certified threshold.
+/// The calibration's draw. If the seal held packages out (its seed ends `|held-out=a,b`), their functions are
+/// counted from the cohort's atom list (names only) and left out of the sampled population.
+fn calibration_draw(common: &Common, store: &Store) -> Result<autosense_pipeline::selective_tier::Draw> {
+    let manifest = autosense::sealed::load_manifest(store, &common.dataset)?;
+    let held: Vec<&str> = manifest.seed.rsplit_once("|held-out=").map(|(_, l)| l.split(',').filter(|p| !p.is_empty()).collect()).unwrap_or_default();
+    let mut groups = std::collections::BTreeSet::new();
+    if !held.is_empty() {
+        let text = std::fs::read_to_string(common.data.join("atoms.jsonl")).map_err(io)?;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).map_err(|e| Refusal::new(Code::ErrValidation, e.to_string(), "regenerate the cohort"))?;
+            let g = v["group"].as_str().unwrap_or_default();
+            if held.iter().any(|p| g.strip_prefix(p).is_some_and(|r| r.starts_with("::"))) {
+                groups.insert(g.to_owned());
+            }
+        }
+    }
+    autosense_pipeline::selective_tier::Draw::sealed_excluding(&manifest, groups.len())
+}
+
 fn serve_rule_from_env() -> Result<autosense::selective::ServeRule> {
     match std::env::var("SERVE_RULE").as_deref() {
         Ok("margin") => Ok(autosense::selective::ServeRule::Margin),
@@ -839,7 +858,7 @@ fn selective_calibrate(common: &Common, arm: &str, report: &Path) -> Result<Valu
     let train: Vec<usize> = [Split::DesignTrain, Split::DesignSelect].iter().flat_map(|s| cb.rows(*s)).collect();
     // The calibration functions are a without-replacement draw from the functions the design-fitted predictor
     // never saw (Eval-Certify and Sealed-Final), read in an order fixed by the seal seed (predeclaration v4, section 4).
-    let mut draw = autosense_pipeline::selective_tier::Draw::sealed(&autosense::sealed::load_manifest(&store, &common.dataset)?)?;
+    let mut draw = calibration_draw(common, &store)?;
     draw.serve = serve_rule_from_env()?;
     let (mut cal, cert) = calibrate(&cb, &cands, &grid, train, cb.rows(Split::EvalCertify), alpha(), draw)?;
     let rows_file = cal["rows_jsonl"].as_str().unwrap_or_default().to_owned();

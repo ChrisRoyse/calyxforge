@@ -49,8 +49,18 @@ pub struct Draw {
 impl Draw {
     /// The calibration's draw on a sealed dataset: population from the seal manifest, order from the seal seed.
     pub fn sealed(manifest: &autosense::split::SealManifest) -> Result<Self> {
+        Self::sealed_excluding(manifest, 0)
+    }
+
+    /// As `sealed`, for a seal that put whole packages in Sealed-Final (`split::seal_held_out`). Those `held_out`
+    /// functions could never have been drawn into Eval-Certify, so they are not part of the population the
+    /// calibration samples without replacement: the hash-split unseen functions are.
+    pub fn sealed_excluding(manifest: &autosense::split::SealManifest, held_out: usize) -> Result<Self> {
         let n = |s: Split| manifest.splits.get(s.as_str()).map(|x| x.n_groups as usize).ok_or_else(|| Refusal::new(Code::ErrValidation, format!("seal has no {} split", s.as_str()), "re-seal the dataset"));
-        let population = n(Split::EvalCertify)? + n(Split::SealedFinal)?;
+        if held_out > n(Split::SealedFinal)? {
+            return Err(Refusal::new(Code::ErrValidation, format!("{held_out} held-out functions but only {} sealed ones", n(Split::SealedFinal)?), "count the held-out functions of this cohort"));
+        }
+        let population = n(Split::EvalCertify)? + n(Split::SealedFinal)? - held_out;
         let d = <sha2::Sha256 as sha2::Digest>::digest(format!("autosense.d22.order\x1f{}", manifest.seed).as_bytes());
         let mut b = [0u8; 8];
         b.copy_from_slice(&d[..8]);
