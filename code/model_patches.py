@@ -69,7 +69,19 @@ def chat(port, messages, seed, max_tokens):
         return json.load(r)["choices"][0]["message"]["content"]
 
 
+def api_chat(url, model, effort, messages):
+    """One call to an OpenAI-compatible API (DeepSeek). The key is read from DEEPSEEK_API_KEY and never written."""
+    body = json.dumps({"model": model, "messages": messages, "reasoning_effort": effort, "max_tokens": 32000}).encode()
+    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"]})
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        v = json.load(r)
+    return v["choices"][0]["message"]["content"], v.get("usage", {}), v.get("model")
+
+
 def gen(args):
+    if args.api:
+        return gen_api(args)
     sys.path.insert(0, os.path.join(HERE, "..", "py"))
     from common import sha256_file
     if sha256_file(args.model) != args.model_sha256:
@@ -126,6 +138,40 @@ def gen(args):
         except subprocess.TimeoutExpired:
             server.kill()
         log.close()
+    print(json.dumps({"stage": "gen-complete", "jobs": len(jobs)}), flush=True)
+
+
+def gen_api(args):
+    if not os.environ.get("DEEPSEEK_API_KEY"):
+        raise SystemExit("set DEEPSEEK_API_KEY in the environment (it is read, never written)")
+    fns = sentinels(args.raw)
+    wanted = [l.strip() for l in open(args.groups) if l.strip()]
+    if args.limit:
+        wanted = sorted(wanted, key=lambda g: h("pilot-order", g))[:args.limit]
+    done = {(r["group"], r["task"], r["model"]) for r in map(json.loads, open(args.out))} if os.path.exists(args.out) else set()
+    jobs = [(g, t) for g in wanted if g in fns and len(fns[g]["pre"]) <= MAX_PRE for t in args.tasks if (g, t, args.api_model) not in done]
+    print(json.dumps({"stage": "gen", "model": args.api_model, "effort": args.effort, "functions": len(wanted), "jobs": len(jobs), "already": len(done)}), flush=True)
+
+    def one(job):
+        g, t = job
+        f = fns[g]
+        msgs = [{"role": "system", "content": SYSTEM.format(package=f["package"], module=f["module"])},
+                {"role": "user", "content": f"{TASKS[t][1]}\n\n```python\n{f['pre']}\n```"}]
+        for attempt in range(5):
+            try:
+                text, usage, served = api_chat(args.api, args.api_model, args.effort, msgs)
+                break
+            except Exception as e:
+                if attempt == 4:
+                    raise RuntimeError(f"generation for {g} / {t} failed five times: {e}") from e
+                time.sleep(15 * (attempt + 1))
+        with LOCK, open(args.out, "a") as out:
+            out.write(json.dumps({"group": g, "task": t, "model": args.api_model, "served_model": served, "effort": args.effort, "usage": usage, "raw": text}) + "\n")
+
+    with concurrent.futures.ThreadPoolExecutor(args.parallel) as pool:
+        for n, _ in enumerate(pool.map(one, jobs), 1):
+            if n % 250 == 0:
+                print(json.dumps({"stage": "gen", "done": n, "of": len(jobs)}), flush=True)
     print(json.dumps({"stage": "gen-complete", "jobs": len(jobs)}), flush=True)
 
 
@@ -210,15 +256,18 @@ def norm():
         site = next(i for i, n in enumerate(walk) if n is site_node)
         first = f["patch"]["replacement"].split("\n")[0]
         common = {k: f[k] for k in ("package", "version", "module", "qualname", "group", "pre")}
-        print(json.dumps({**common, "id": "m" + h(r["seed"], f["group"], task)[:15], "kind": "mutant", "operator": task, "site": site, "site_line": getattr(site_node, "lineno", orig.lineno) - orig.lineno, "post": post,
+        author_model = r.get("model", "qwen2.5-coder-14b")
+        print(json.dumps({**common, "id": "m" + h(r["seed"], author_model, f["group"], task)[:15], "kind": "mutant", "operator": task, "author_model": author_model, "site": site, "site_line": getattr(site_node, "lineno", orig.lineno) - orig.lineno, "post": post,
                           "patch": {"module": f["patch"]["module"], "start": f["patch"]["start"], "end": f["patch"]["end"], "replacement": render(new, len(first) - len(first.lstrip(" ")))}}))
 
 
 def build(args):
     fns = sentinels(args.raw)
     order = {t: i for i, t in enumerate(TASKS)}
-    gens = sorted(map(json.loads, open(args.gen)), key=lambda r: (r["group"], order[r["task"]]))
-    stdin = "".join(json.dumps({"fn": fns[r["group"]], "task": r["task"], "raw": r["raw"], "seed": args.seed}) + "\n" for r in gens)
+    # Per function: the stronger author's patches first, then by task, so a duplicate is kept under the first.
+    rank = {m: i for i, m in enumerate(args.model_order)}
+    gens = sorted(map(json.loads, open(args.gen)), key=lambda r: (r["group"], rank[r["model"]], order[r["task"]]))
+    stdin = "".join(json.dumps({"fn": fns[r["group"]], "task": r["task"], "model": r["model"], "raw": r["raw"], "seed": args.seed}) + "\n" for r in gens)
     p = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=64m", "--cpus", "1", "--memory", "2g",
                         "-e", "PYTHONHASHSEED=0", "-v", f"{HERE}:/tools:ro", args.image, "python", "/tools/model_patches.py", "norm"], input=stdin, capture_output=True, text=True, timeout=3600)
     if p.returncode != 0:
@@ -236,13 +285,14 @@ def build(args):
             f.write(json.dumps(r) + "\n")
     with open(os.path.join(args.out, "patch_tasks.jsonl"), "w") as f:
         for r in kept:
-            f.write(json.dumps({"id": r["id"], "group": r["group"], "task": r["operator"], "author": TASKS[r["operator"]][0]}) + "\n")
+            f.write(json.dumps({"id": r["id"], "group": r["group"], "task": r["operator"], "author": TASKS[r["operator"]][0], "model": r["author_model"]}) + "\n")
     why, per = {}, {}
     for r in recs:
         if "rejected" in r:
             why[r["rejected"]] = why.get(r["rejected"], 0) + 1
         else:
-            per[r["operator"]] = per.get(r["operator"], 0) + 1
+            k = r["author_model"] + "/" + r["operator"]
+            per[k] = per.get(k, 0) + 1
     print(json.dumps({"stage": "build", "generated": len(gens), "kept": len(kept), "kept_by_task": per, "rejected": why, "functions": len(groups)}))
 
 
@@ -250,8 +300,10 @@ def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("gen")
-    for a in ("--raw", "--groups", "--out", "--model", "--model-sha256", "--server"):
+    for a in ("--raw", "--groups", "--out"):
         g.add_argument(a, required=True)
+    for a in ("--model", "--model-sha256", "--server"):
+        g.add_argument(a)
     g.add_argument("--tasks", nargs="+", required=True, choices=list(TASKS))
     g.add_argument("--task-groups", nargs="*", default=[], help="task=file: offer this task only to the functions listed in the file")
     g.add_argument("--seed", default="mejepa-code.v6")
@@ -259,10 +311,15 @@ def main():
     g.add_argument("--parallel", type=int, default=2)
     g.add_argument("--need-mib", type=int, default=10500)
     g.add_argument("--bin-dir", default="target-opt/release")
+    g.add_argument("--api", help="an OpenAI-compatible base URL (DeepSeek); the key comes from DEEPSEEK_API_KEY")
+    g.add_argument("--api-model")
+    g.add_argument("--effort", default="high")
+    g.add_argument("--limit", type=int, default=0, help="only this many functions, chosen by hash (a cost pilot)")
     sub.add_parser("norm")
     b = sub.add_parser("build")
     for a in ("--raw", "--gen", "--out", "--image"):
         b.add_argument(a, required=True)
+    b.add_argument("--model-order", nargs="+", required=True, help="author models, strongest first")
     b.add_argument("--seed", default="mejepa-code.v6")
     args = ap.parse_args()
     {"gen": lambda: gen(args), "norm": norm, "build": lambda: build(args)}[args.cmd]()
