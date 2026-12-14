@@ -316,9 +316,25 @@ Everything runs on one workstation with one RTX 5090. No cloud model is inside t
 
 ## X. What was measured
 
-Four studies were run end to end. Each has a sealed split that was opened once. The chart shows the first three; v4 is the table just below it.
+Five studies were run end to end. Each has a sealed split that was opened once. The chart shows the first three; v5 and v4 are the tables just below it.
 
 <img src="assets/readme/chart-measured.png" alt="Bar chart of certified bits on the sealed split against the bits there were to know. Real code: 1.562, 0.929, 0.918 and 0.187 of 3.309, all far short of the gate. Synthetic: 2.572 of 2.573 for the symbolic search, 0.000 for the language-model senses and for the frozen embedders." width="100%">
+
+**ME-JEPA-Code.v5** (sealed 2026-12-14): 3,403 sealed rows on 58 fresh packages, 3.277 bits to know. Full report: [`docs/report_v5.md`](docs/report_v5.md).
+
+| Arm | Senses | Accuracy (0.001 interval) | Calibration error | Certified bits, of 3.277 | Served |
+|---|---|---|---|---|---|
+| 3a: static, execution, replay and trace rulers | 10 | 0.626 (0.588 to 0.665) | 0.047 | 1.391 | partial tier only (below) |
+| 3c: eight learned encoders, trained to be independent of each other, no ruler | 8 | **0.647** (0.610 to 0.684) | 0.022 | 1.464 | no: insufficient bits |
+| 2: syntax baseline | 0 | 0.301 (0.266 to 0.335) | 0.042 | 0.136 | no: sensory gap |
+| 1: the 14B model alone | n/a | 0.103 (0.086 to 0.120) | 0.772 | n/a | ungated |
+
+- **The predeclared criterion was met, with nothing changed after the data.** On pass/fail, arm 3a's tier served 48.9% of sealed queries. Risk among them was 0.010, with a 99.9% upper bound of 0.021 against a limit of 0.05. The finite-sample test rejected (p = 0.000046 against 0.001), and resampling whole packages puts the bound at 0.022. Which arm, which threshold rule and which criteria were all fixed in [`docs/predeclare_v5.md`](docs/predeclare_v5.md) before any v5 data existed.
+- **The region it served is even easier than v4's.** A guess of the most common answer is right 98.4% of the time there; the panel is right 99.0%. What is certified is "rarely wrong where it chooses to answer", not "tells the answers apart". Inside the served region the panel certifies 0 bits.
+- **The strict gate refused every arm**, again as forecast.
+- **The runtime guard served nothing; the kernel grew again** (0.899 for the baseline, 0.956 and 0.916 for the two panels).
+- **The forecasts scored 0.107**, against 0.25 for a coin. They were underconfident about the seal.
+- **Still author-checked.** "Verified" here is the predeclaration's own criterion. No one outside this project has rerun it (section XII).
 
 **ME-JEPA-Code.v4** (sealed 2026-12-13): 3,714 sealed rows on 52 fresh packages, 14 classes, 3.295 bits to know. Full report: [`docs/report_v4.md`](docs/report_v4.md).
 
@@ -392,6 +408,8 @@ What makes that more than a moved goalpost:
 
 **It opened on a "not verified".** The smaller claim was unlocked on the certification split and held its bootstrap bound on the sealed one, by 0.001. It failed the finite-sample test that was added to the rule precisely because a bootstrap that far in the tail promises nothing. The forecasts, scored as written, came out worse than saying 50% to everything (Brier 0.268 against 0.25).
 
+**A fifth study, ME-JEPA-Code.v5, kept v4's criteria unchanged** and changed the design: 58 new packages, the arm chosen by a rule written in advance, and a different choice among the thresholds the calibration had already certified. The predeclaration ([`docs/predeclare_v5.md`](docs/predeclare_v5.md), frozen at `fc8de3d`) was read twice by the adversarial reviewer. Both times it said REVISE, the second time calling that threshold choice a goalpost informed by v4's sealed rows. We disagreed on record, and the finding stands beside the document. The seed was drand round 6,725,146. **It opened on the criterion met**, with no rule changed after the data. The served region is the easy one, and the result is still checked only by its author.
+
 ## XII. Who wrote the judge?
 
 <img src="assets/readme/21-stranger.jpg" alt="A stranger stands in a storehouse doorway holding up his own balance scale. The merchant waits beside his grain, hat in hand, his own scale left on the shelf." width="100%">
@@ -424,7 +442,7 @@ In the winter after 1666, rabbis in Italy had pages cut out of their community r
 
 A blank page gets filled by someone. So this repository keeps its bad years. All of these are in the issues, beside what replaced them.
 
-- **The goal was not reached.** Three sealed code studies, three refusals at the gate. The fourth also missed its smaller claim, by a finite-sample test.
+- **The goal was not reached.** Five sealed code studies, five refusals at the strict gate. The fourth also missed its smaller claim, by a finite-sample test. The fifth met the smaller claim, but only on a region where the common answer is right 98.4% of the time.
 - **v4's frozen procedure stopped at its 14th look.** The weakest-first order seated a sense that is zero on 97% of rows, and the redundancy check could not be computed against it, so everything after was refused. The rule was changed after looking (D26), and a whole new arm was added after looking (D27). Neither is confirmatory.
 - **v4's forecasts were worse than a coin**, scored as written.
 - **The first code study failed its own first criterion.** Two and three senses admitted, where five were required.
@@ -498,7 +516,8 @@ This regenerates ShadowBox from its seed, re-derives every hash, the split seal,
 | `code/` | the code world: container oracle, mutator, cohort builder, senses, proposers |
 | `scripts/` | stage scripts, truth scripts, planted-fault checks, the judges, the console |
 | `docs/PRD.md` | the specification the build was held to |
-| `docs/predeclare_v4.md` | the frozen predeclaration of the study now running |
+| `docs/predeclare_v5.md`, `docs/report_v5.md` | the latest study: frozen predeclaration and final report |
+| `docs/predeclare_v4.md`, `docs/report_v4.md` | the study before it |
 | `docs/papers/` | the eight papers this rests on |
 
 **The state of the project lives in the issues**, not in this file: [#1](https://github.com/ChrisRoyse/calyxforge/issues/1) the rules, [#11](https://github.com/ChrisRoyse/calyxforge/issues/11) the context, [#3](https://github.com/ChrisRoyse/calyxforge/issues/3) every ruling and every departure from the specification, [#4](https://github.com/ChrisRoyse/calyxforge/issues/4) to [#9](https://github.com/ChrisRoyse/calyxforge/issues/9) one per phase with predeclarations before and results after, [#10](https://github.com/ChrisRoyse/calyxforge/issues/10) the plan after the refusal.
@@ -536,12 +555,13 @@ And one more, for this problem in particular: **when you are asked what the back
 | 5. Automated invention on code | senses admitted; not sufficient |
 | 6. Sealed test, two-tier gate, console, artifact | run; **refused at the gate** |
 | v4: selective tier, revealability, fork replay, outside judges, a learned-only arm | sealed; **unlocked, not verified** ([report](docs/report_v4.md)) |
+| v5: the same criteria, new packages, the arm and threshold rule fixed in advance | sealed; **predeclared criterion met**, on an easy served region; author-checked ([report](docs/report_v5.md)) |
 | A new domain: the unseen view | not started |
 | An independent rerun | not done by anyone |
 
 There is no license file yet. That is the owner's decision and it has not been made.
 
-The fourth seal opened on another "not yet". It is written down here beside the others. If nobody ever cracks this, what stands is still worth having: a machine that knows when it cannot see, and says so.
+The fourth seal opened on another "not yet". The fifth met the smaller claim it was written for, and the strict gate still refuses. It is written down here beside the others. If nobody ever cracks this, what stands is still worth having: a machine that knows when it cannot see, and says so.
 
 ## The papers behind it
 
