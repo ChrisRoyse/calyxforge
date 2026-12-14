@@ -134,6 +134,43 @@ def render(fn, indent):
     return "\n".join((" " * indent + l) if l else l for l in text.split("\n"))
 
 
+def body_of(fn):
+    """A function's statements without a leading docstring: a reworded docstring is not where the behaviour changed."""
+    b = fn.body
+    return b[1:] if b and isinstance(b[0], ast.Expr) and isinstance(b[0].value, ast.Constant) and isinstance(b[0].value.value, str) else b
+
+
+def first_site(a, b, top=True):
+    """The node of the original at which the rewrite first differs, in field order. mutate.py records the node it
+    edited; a rewrite has no such node, and the trace stage needs one to ask which tests execute "the patched statement".
+    Operator and context nodes have no position and are shared between places in a tree, so their parent stands for them."""
+    if type(a) is not type(b):
+        return a
+    for name in a._fields:
+        x, y = getattr(a, name, None), getattr(b, name, None)
+        if top and name == "body":
+            x, y = body_of(a), body_of(b)
+        if top and name == "decorator_list":
+            continue
+        if isinstance(x, list) and isinstance(y, list):
+            for u, v in zip(x, y):
+                if isinstance(u, ast.AST) and isinstance(v, ast.AST):
+                    if ast.dump(u) != ast.dump(v):
+                        return first_site(u, v, False) if hasattr(u, "lineno") else a
+                elif u != v:
+                    return a
+            if len(x) != len(y):
+                # Statements removed: the first one missing. Statements added: the last original one before them.
+                rest = [u for u in (x[len(y):] if len(x) > len(y) else x[-1:]) if isinstance(u, ast.AST)]
+                return rest[0] if rest else a
+        elif isinstance(x, ast.AST) and isinstance(y, ast.AST):
+            if ast.dump(x) != ast.dump(y):
+                return first_site(x, y, False) if hasattr(x, "lineno") else a
+        elif x != y:
+            return a
+    return a
+
+
 def norm():
     """Runs in the image. stdin lines: {"fn": sentinel record, "task", "raw", "seed"}, already in task order per function."""
     seen = {}
@@ -168,9 +205,12 @@ def norm():
             print(json.dumps({"rejected": why, "group": f["group"], "task": task}))
             continue
         seen[f["group"]].add(post)
+        walk = list(ast.walk(orig))
+        site_node = first_site(orig, new)
+        site = next(i for i, n in enumerate(walk) if n is site_node)
         first = f["patch"]["replacement"].split("\n")[0]
         common = {k: f[k] for k in ("package", "version", "module", "qualname", "group", "pre")}
-        print(json.dumps({**common, "id": "m" + h(r["seed"], f["group"], task)[:15], "kind": "mutant", "operator": task, "post": post,
+        print(json.dumps({**common, "id": "m" + h(r["seed"], f["group"], task)[:15], "kind": "mutant", "operator": task, "site": site, "site_line": getattr(site_node, "lineno", orig.lineno) - orig.lineno, "post": post,
                           "patch": {"module": f["patch"]["module"], "start": f["patch"]["start"], "end": f["patch"]["end"], "replacement": render(new, len(first) - len(first.lstrip(" ")))}}))
 
 
