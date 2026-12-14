@@ -200,7 +200,7 @@ There are five ways in, from an afternoon to an open research problem.
 |---|---|---|
 | **0. Reproduce** | Clone, build, run the tests and the planted-fault checks. Regenerate the synthetic world from its seed. | Nobody outside has done it. Be the first. |
 | **1. Break it** | Find a leak, a control that lets noise through, a planted fault no test catches, a number that does not recompute. | One outside review so far. It found real faults ([#3](https://github.com/ChrisRoyse/calyxforge/issues/3), D18). |
-| **2. ShadowBox, the hard way** | On the synthetic world, reach sufficiency with *learned* senses only, by a method that was not written by someone who knew the generator. | Open. Our symbolic search gets 2.572 of 2.573 bits, but its building blocks were written by the generator's author. Learned-only: 4 senses, one short of the floor. |
+| **2. ShadowBox, the hard way** | On the synthetic world, reach sufficiency with *learned* senses only, by a method that was not written by someone who knew the generator. | **Learned-only reached the gate on a sealed world** (ShadowBox.v2): 6 learned senses, 2.570 of 2.573 bits, accuracy 1.000. **Still open as written:** the learned method was written by the generator's author, and a generic method found 4 of the 5 hidden constants. |
 | **3. Real code** | On Python changes judged by real test suites, close the gap to the gate without reading the tests' assertions. Or prove the ceiling: measure how many bits the allowed inputs can carry at all. | Open. Best panel: 1.56 of 3.31 bits. Gate refused. |
 | **4. A new place to stand** | A loop that invents senses in a domain it was not built for. The child from behind is one: predict the unseen view, scored against held-out real views, refusing what the front cannot know. Then read every image again through the new senses, recompute the kernel, and show it shrank. | Not started. No one has specified this domain yet. Do it. |
 
@@ -316,7 +316,7 @@ Everything runs on one workstation with one RTX 5090. No cloud model is inside t
 
 ## X. What was measured
 
-Five studies were run end to end. Each has a sealed split that was opened once. The chart shows the first three; v5 and v4 are the tables just below it.
+Six studies were run end to end. Each has a sealed split that was opened once. The chart shows the first three of them; ShadowBox.v2, v5 and v4 are in the tables below.
 
 <img src="assets/readme/chart-measured.png" alt="Bar chart of certified bits on the sealed split against the bits there were to know. Real code: 1.562, 0.929, 0.918 and 0.187 of 3.309, all far short of the gate. Synthetic: 2.572 of 2.573 for the symbolic search, 0.000 for the language-model senses and for the frozen embedders." width="100%">
 
@@ -367,6 +367,19 @@ Five studies were run end to end. Each has a sealed split that was opened once. 
 - **Met.** More than five senses were invented and admitted. The invented panel more than doubles the baseline, with intervals that do not overlap. The language model alone is the worst arm and by far the most overconfident. All controls passed. Every look was reserved before it was taken: 50 of 50.
 - **Not met.** No arm carries enough to pass the gate. The best is 1.75 bits short. **Nothing was trained and nothing was served. That refusal is the result.**
 - **Failed.** The kernel criterion failed for the best panel: its kernel fraction rose (0.734 against a baseline of 0.668) where the thesis said it would fall.
+
+**ShadowBox.v2** (sealed 2026-12-14): a fresh world whose generator seed and split both came from drand round 6,726,988; 2,510 sealed rows, 2.573 bits to know. Full report: [`docs/report_sb2.md`](docs/report_sb2.md).
+
+| Arm | Senses | Accuracy (0.001 interval) | Calibration error | Certified bits, of 2.573 | Served |
+|---|---|---|---|---|---|
+| learned only: five pair-table encoders and a residual head | 6, all learned | **1.000** (every atom right; exact 99.9% lower bound 0.973 over 251 trajectories) | 0.002 | **2.570** | **yes, bounded-error tier** (error ceiling 0.0016 against a declared 0.01) |
+| 2: frozen embedders | 0 | 0.199 (0.138 to 0.269) | 0.022 | 0.000 | no: sensory gap |
+
+- **The learned-only floor fell to one change in the order of seating.** In v1 the screen seated the strongest candidate first. That was the head that already knew the outcome, and two learned senses that carried real bits were then refused as adding nothing. Seated weakest-first, every one certifies its own bits. That was the only change, and it was predeclared ([`docs/predeclare_sb2.md`](docs/predeclare_sb2.md)).
+- **The runtime guard served every right answer** and accepted 2.94% of wrong labels, under its 3% target on the point estimate. The 95% interval (2.66 to 3.25%) crosses the target.
+- **The decoy was refused**, and so was the frozen panel.
+- **The kernel barely moved:** 0.935 of the corpus against 0.943 for the frozen panel. Learned senses that read the outcome perfectly did not compress the world the way the symbolic ones did (0.17).
+- **The caveat, which keeps level 2 open:** the learned method was written by the same author line as the generator. A generic method with no field named found 4 of the 5 hidden constants and lost the fifth to memorisation (predeclaration §7).
 
 **ShadowBox.v1**: 2,340 sealed rows, 6 classes, 2.573 bits to know.
 
@@ -442,7 +455,7 @@ In the winter after 1666, rabbis in Italy had pages cut out of their community r
 
 A blank page gets filled by someone. So this repository keeps its bad years. All of these are in the issues, beside what replaced them.
 
-- **The goal was not reached.** Five sealed code studies, five refusals at the strict gate. The fourth also missed its smaller claim, by a finite-sample test. The fifth met the smaller claim, but only on a region where the common answer is right 98.4% of the time.
+- **The goal was not reached on real code.** Four sealed code studies (v2 to v5), four refusals at the strict gate. v4 missed its smaller claim by a finite-sample test. v5 met it, but only on a region where the common answer is right 98.4% of the time.
 - **v4's frozen procedure stopped at its 14th look.** The weakest-first order seated a sense that is zero on 97% of rows, and the redundancy check could not be computed against it, so everything after was refused. The rule was changed after looking (D26), and a whole new arm was added after looking (D27). Neither is confirmatory.
 - **v4's forecasts were worse than a coin**, scored as written.
 - **The first code study failed its own first criterion.** Two and three senses admitted, where five were required.
@@ -556,12 +569,13 @@ And one more, for this problem in particular: **when you are asked what the back
 | 6. Sealed test, two-tier gate, console, artifact | run; **refused at the gate** |
 | v4: selective tier, revealability, fork replay, outside judges, a learned-only arm | sealed; **unlocked, not verified** ([report](docs/report_v4.md)) |
 | v5: the same criteria, new packages, the arm and threshold rule fixed in advance | sealed; **predeclared criterion met**, on an easy served region; author-checked ([report](docs/report_v5.md)) |
+| ShadowBox.v2: learned senses only, on a fresh drand-seeded world | sealed; **reached the gate and held**; method written by the generator's author; author-checked ([report](docs/report_sb2.md)) |
 | A new domain: the unseen view | not started |
 | An independent rerun | not done by anyone |
 
 There is no license file yet. That is the owner's decision and it has not been made.
 
-The fourth seal opened on another "not yet". The fifth met the smaller claim it was written for, and the strict gate still refuses. It is written down here beside the others. If nobody ever cracks this, what stands is still worth having: a machine that knows when it cannot see, and says so.
+The fourth seal opened on another "not yet". The fifth met the smaller claim it was written for, and on real code the strict gate still refuses. On the synthetic world, a panel of learned senses only has now passed the bounded-error gate on a sealed split. It is written down here beside the others. If nobody ever cracks this, what stands is still worth having: a machine that knows when it cannot see, and says so.
 
 ## The papers behind it
 

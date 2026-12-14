@@ -38,7 +38,9 @@ arm2)
   $BIN/autosense-run baseline-verdict $C --proposals $RUN/frozen --report $RUN/baseline_report.json ;;
 learned)
   $PY py/track_a.py --data $DATA --store $STORE --dataset $DS --out $RUN/tracka
-  $BIN/autosense-run assay-sleep $C --proposals $RUN/tracka --panel $RUN/panel_learned.json --planted-truth $RUN/planted_truth.json --report $RUN/sleep_learned.json --order weakest-first ;;
+  $BIN/autosense-run assay-sleep $C --proposals $RUN/tracka --panel $RUN/panel_learned.json --planted-truth $RUN/planted_truth.json --report $RUN/sleep_learned.json --order weakest-first
+  # verify-fsv reads panels from run/panel*/ with their reading files beside them (fixed after the v2 run; see report_sb2 §3).
+  mkdir -p $RUN/panel && cp $RUN/panel_learned.json $RUN/panel/learned.json && cp $RUN/tracka/ids.txt $RUN/tracka/*.f32 $RUN/panel/ ;;
 measure)
   $BIN/autosense-run measure-kernel $C --panel $RUN/panel_learned.json --report $RUN/kernel_learned.json
   $BIN/autosense-run measure-kernel $C --panel $RUN/frozen --report $RUN/kernel_frozen.json
